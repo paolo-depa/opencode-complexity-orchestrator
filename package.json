@@ -21,7 +21,7 @@
     "@opencode/plugin": "2.4.3"
   },
   "devDependencies": {
-    "typescript": "^5.6.0",
+    "typescript": "^7.0.2",
     "@types/node": "^24.0.0"
   },
   "author": "Paolo De Pasquale",
