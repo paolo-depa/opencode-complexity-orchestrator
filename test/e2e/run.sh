@@ -1,9 +1,58 @@
 #!/usr/bin/env bash
 # Manual end-to-end test. It spends tokens on YOUR models and takes a few minutes.
 #   CX_LOW=provider/model CX_MEDIUM=provider/model CX_HIGH=provider/model test/e2e/run.sh
-# Optional: OPENCODE_BIN (default: opencode)
+# The OpenCode 2 binary is looked up on PATH and in the usual install locations.
+# Set OPENCODE_BIN to use a specific binary; it must be OpenCode 2 or newer.
 set -u
-BIN=${OPENCODE_BIN:-opencode}
+
+# Prints the major version from the first N.N pattern in the given text, or fails.
+major_of() {
+  local major
+  major=$(printf '%s\n' "$1" | grep -oE '[0-9]+\.[0-9]+' | head -n 1 | cut -d. -f1)
+  [ -n "$major" ] || return 1
+  printf '%s\n' "$major"
+}
+
+# Prints the major version reported by "<binary> --version", or fails.
+version_of() {
+  local out
+  out=$("$1" --version 2>&1) || return 1
+  major_of "$out"
+}
+
+if [ -n "${OPENCODE_BIN:-}" ]; then
+  if ! major=$(version_of "$OPENCODE_BIN"); then
+    echo "cannot run $OPENCODE_BIN --version; set OPENCODE_BIN to an OpenCode 2 binary" >&2
+    exit 1
+  fi
+  if [ "$major" -lt 2 ]; then
+    echo "$OPENCODE_BIN is OpenCode $major.x; this test needs OpenCode 2 or newer" >&2
+    exit 1
+  fi
+  BIN=$OPENCODE_BIN
+else
+  CANDIDATES=(opencode)
+  [ -n "${HOME:-}" ] && CANDIDATES+=("$HOME/.opencode/bin/opencode")
+  CANDIDATES+=(/opt/OpenCode/resources/opencode-cli /Applications/OpenCode.app/Contents/Resources/opencode-cli)
+  TRIED=()
+  BIN=""
+  for candidate in "${CANDIDATES[@]}"; do
+    if ! major=$(version_of "$candidate"); then
+      TRIED+=("$candidate (not found or --version failed)")
+      continue
+    fi
+    if [ "$major" -ge 2 ]; then BIN=$candidate; break; fi
+    TRIED+=("$candidate (version $major.x)")
+  done
+  if [ -z "$BIN" ]; then
+    echo "could not find an OpenCode 2 binary. Tried:" >&2
+    printf '  %s\n' "${TRIED[@]}" >&2
+    echo "Set OPENCODE_BIN to the path of an OpenCode 2 binary." >&2
+    exit 1
+  fi
+fi
+
+echo "using $BIN"
 : "${CX_LOW:?set CX_LOW}" "${CX_MEDIUM:?set CX_MEDIUM}" "${CX_HIGH:?set CX_HIGH}"
 CHECKOUT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d -t cx-e2e-XXXXXX)
@@ -31,11 +80,21 @@ EOC
 git add -A && git commit -qm init
 
 echo "== waiting for the plugin to register its agents"
+LAST=""
+n=0
 for i in $(seq 1 20); do
-  n=$($BIN api get "/api/agent?location%5Bdirectory%5D=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$WORK")" 2>/dev/null | python3 -c "import json,sys;print(sum(1 for a in json.load(sys.stdin)['data'] if a['id'].startswith('complexity-') and not a['description'].startswith('SETUP')))" 2>/dev/null || echo 0)
+  LAST=$($BIN api get "/api/agent?location%5Bdirectory%5D=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$WORK")" 2>&1)
+  n=$(printf '%s\n' "$LAST" | python3 -c "import json,sys;print(sum(1 for a in json.load(sys.stdin)['data'] if a['id'].startswith('complexity-') and not a['description'].startswith('SETUP')))" 2>/dev/null || echo 0)
   [ "${n:-0}" = "4" ] && break; sleep 2
 done
-[ "${n:-0}" = "4" ] && ok "orchestrator and three tiers registered" || { fail "agents not registered (got ${n:-0}); check the models"; exit 1; }
+if [ "${n:-0}" = "4" ]; then
+  ok "orchestrator and three tiers registered"
+else
+  fail "agents not registered (got ${n:-0}); check the models"
+  echo "== last 'api get' output"
+  printf '%s\n' "$LAST"
+  exit 1
+fi
 
 echo "== step 1: the plan must be shown and nothing dispatched or changed"
 PROMPT='Working directory: '"$WORK"' (a small git repo; all work happens here). Proceed without confirmation.
