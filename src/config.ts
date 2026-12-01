@@ -3,6 +3,16 @@ export type Complexity = (typeof COMPLEXITIES)[number]
 
 export type Remote = "deny" | "ask"
 
+export type RemoteLevel = "allow" | "ask" | "deny"
+
+export interface OrchestratorRemote {
+  read: RemoteLevel
+  write: "ask" | "deny"
+  git: boolean
+  github: boolean
+  extraCommands: string[]
+}
+
 export interface ModelRef {
   providerID: string
   id: string
@@ -14,13 +24,39 @@ export interface Config {
   orchestratorModel: ModelRef
   remote: Record<Complexity, Remote>
   overrides: Partial<Record<Complexity, string>>
+  orchestratorRemote: OrchestratorRemote | false
 }
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] }
 
-const OPTION_KEYS = ["models", "orchestratorModel", "remote", "overrides"]
+const OPTION_KEYS = ["models", "orchestratorModel", "remote", "overrides", "orchestratorRemote"]
 
 const DEFAULT_REMOTE: Record<Complexity, Remote> = { low: "deny", medium: "deny", high: "ask" }
+
+const ORCHESTRATOR_REMOTE_KEYS = ["read", "write", "git", "github", "extraCommands"]
+
+const DEFAULT_ORCHESTRATOR_REMOTE: OrchestratorRemote = {
+  read: "allow",
+  write: "ask",
+  git: true,
+  github: true,
+  extraCommands: [],
+}
+
+function defaultOrchestratorRemote(): OrchestratorRemote {
+  return { ...DEFAULT_ORCHESTRATOR_REMOTE, extraCommands: [] }
+}
+
+function checkExtraCommand(value: unknown): { command: string } | { error: string } {
+  if (typeof value !== "string") return { error: "must be a non-empty string" }
+  const trimmed = value.trim()
+  if (trimmed === "") return { error: "must be a non-empty string" }
+  if (trimmed.startsWith("*") || trimmed.startsWith("?")) {
+    return { error: `must start with a program name, not a wildcard (got "${trimmed}")` }
+  }
+  if (trimmed.includes("\n") || trimmed.includes("\r")) return { error: "must not contain a newline" }
+  return { command: trimmed }
+}
 
 export function parseModel(spec: unknown): ModelRef | string {
   if (typeof spec !== "string" || spec.trim() === "") return "must be a non-empty string like provider/model or provider/model#variant"
@@ -111,9 +147,62 @@ export function parseOptions(options: unknown): ParseResult {
     }
   }
 
+  let orchestratorRemote: OrchestratorRemote | false = defaultOrchestratorRemote()
+  if (input.orchestratorRemote !== undefined) {
+    const value = input.orchestratorRemote
+    if (value === true) {
+      // keep the defaults
+    } else if (value === false) {
+      orchestratorRemote = false
+    } else if (!isRecord(value)) {
+      errors.push('orchestratorRemote must be true, false or an object like { read: "allow", write: "ask" }')
+    } else {
+      const remoteConfig = defaultOrchestratorRemote()
+      for (const key of Object.keys(value)) {
+        const setting = value[key]
+        switch (key) {
+          case "read":
+            if (setting === "allow" || setting === "ask" || setting === "deny") remoteConfig.read = setting
+            else errors.push('orchestratorRemote.read must be "allow", "ask" or "deny"')
+            break
+          case "write":
+            if (setting === "ask" || setting === "deny") remoteConfig.write = setting
+            else if (setting === "allow")
+              errors.push('orchestratorRemote.write must be "ask" or "deny" (never "allow": remote writes always need the user\'s approval)')
+            else errors.push('orchestratorRemote.write must be "ask" or "deny"')
+            break
+          case "git":
+            if (typeof setting === "boolean") remoteConfig.git = setting
+            else errors.push("orchestratorRemote.git must be a boolean")
+            break
+          case "github":
+            if (typeof setting === "boolean") remoteConfig.github = setting
+            else errors.push("orchestratorRemote.github must be a boolean")
+            break
+          case "extraCommands":
+            if (!Array.isArray(setting)) {
+              errors.push("orchestratorRemote.extraCommands must be an array of command strings")
+            } else {
+              const commands: string[] = []
+              setting.forEach((entry, index) => {
+                const checked = checkExtraCommand(entry)
+                if ("error" in checked) errors.push(`orchestratorRemote.extraCommands[${index}] ${checked.error}`)
+                else commands.push(checked.command)
+              })
+              remoteConfig.extraCommands = commands
+            }
+            break
+          default:
+            errors.push(`orchestratorRemote.${key} is not a recognised option (use ${ORCHESTRATOR_REMOTE_KEYS.join(", ")})`)
+        }
+      }
+      orchestratorRemote = remoteConfig
+    }
+  }
+
   if (errors.length > 0) return { ok: false, errors }
   const complete = models as Record<Complexity, ModelRef>
-  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, remote, overrides } }
+  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, remote, overrides, orchestratorRemote } }
 }
 
 export interface AvailableModel {

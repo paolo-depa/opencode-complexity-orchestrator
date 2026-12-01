@@ -105,3 +105,108 @@ test("variants are not checked when the catalog does not list any for the model"
   const models = ["small", "mid", "strong"].map((id) => ({ providerID: "acme", id }))
   assert.deepEqual(findUnavailable(result.config, models), [])
 })
+
+const remoteDefaults = { read: "allow", write: "ask", git: true, github: true, extraCommands: [] }
+
+test("orchestratorRemote defaults when absent and when true", () => {
+  for (const options of [good, { ...good, orchestratorRemote: true }]) {
+    const result = parseOptions(options)
+    assert.ok(result.ok)
+    if (!result.ok) return
+    assert.deepEqual(result.config.orchestratorRemote, remoteDefaults)
+  }
+})
+
+test("orchestratorRemote false switches the feature off", () => {
+  const result = parseOptions({ ...good, orchestratorRemote: false })
+  assert.ok(result.ok)
+  if (result.ok) assert.equal(result.config.orchestratorRemote, false)
+})
+
+test("orchestratorRemote partial object merges with the defaults", () => {
+  const result = parseOptions({ ...good, orchestratorRemote: { read: "deny", git: false } })
+  assert.ok(result.ok)
+  if (!result.ok) return
+  assert.deepEqual(result.config.orchestratorRemote, { read: "deny", write: "ask", git: false, github: true, extraCommands: [] })
+})
+
+test("orchestratorRemote.write never allows", () => {
+  const result = parseOptions({ ...good, orchestratorRemote: { write: "allow" } })
+  assert.ok(!result.ok)
+  if (result.ok) return
+  assert.deepEqual(result.errors, ['orchestratorRemote.write must be "ask" or "deny" (never "allow": remote writes always need the user\'s approval)'])
+})
+
+test("orchestratorRemote accepts ask and deny levels", () => {
+  const result = parseOptions({ ...good, orchestratorRemote: { read: "ask", write: "deny" } })
+  assert.ok(result.ok)
+  if (!result.ok) return
+  const remote = result.config.orchestratorRemote
+  assert.ok(remote !== false)
+  assert.equal(remote.read, "ask")
+  assert.equal(remote.write, "deny")
+  const denied = parseOptions({ ...good, orchestratorRemote: { read: "deny" } })
+  assert.ok(denied.ok)
+  if (denied.ok) {
+    const remote2 = denied.config.orchestratorRemote
+    assert.ok(remote2 !== false)
+    assert.equal(remote2.read, "deny")
+  }
+})
+
+test("orchestratorRemote rejects unknown keys", () => {
+  const result = parseOptions({ ...good, orchestratorRemote: { sudo: true } })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.match(result.errors[0], /orchestratorRemote\.sudo/)
+})
+
+test("orchestratorRemote rejects wrong types", () => {
+  const cases: [unknown, RegExp][] = [
+    [{ read: 3 }, /orchestratorRemote\.read/],
+    [{ git: "yes" }, /orchestratorRemote\.git must be a boolean/],
+    [{ extraCommands: "glab *" }, /orchestratorRemote\.extraCommands must be an array/],
+    [{ extraCommands: [""] }, /orchestratorRemote\.extraCommands\[0\]/],
+  ]
+  for (const [orchestratorRemote, pattern] of cases) {
+    const result = parseOptions({ ...good, orchestratorRemote })
+    assert.ok(!result.ok, `expected failure for ${JSON.stringify(orchestratorRemote)}`)
+    if (!result.ok) assert.match(result.errors[0], pattern)
+  }
+})
+
+test("orchestratorRemote extraCommands must start with a program and stay on one line", () => {
+  for (const entry of ["*", "? foo", "*foo"]) {
+    const result = parseOptions({ ...good, orchestratorRemote: { extraCommands: [entry] } })
+    assert.ok(!result.ok, `expected failure for ${entry}`)
+    if (!result.ok) assert.match(result.errors[0], /orchestratorRemote\.extraCommands\[0\]/)
+  }
+  const newline = parseOptions({ ...good, orchestratorRemote: { extraCommands: ["glab api\nrm"] } })
+  assert.ok(!newline.ok)
+  if (!newline.ok) assert.match(newline.errors[0], /orchestratorRemote\.extraCommands\[0\]/)
+})
+
+test("orchestratorRemote extraCommands are trimmed and stored", () => {
+  const result = parseOptions({ ...good, orchestratorRemote: { extraCommands: ["  glab api  ", "  tea issues  "] } })
+  assert.ok(result.ok)
+  if (!result.ok) return
+  const remote = result.config.orchestratorRemote
+  assert.ok(remote !== false)
+  assert.deepEqual(remote.extraCommands, ["glab api", "tea issues"])
+})
+
+test("orchestratorRemote rejects string, array, number and null values", () => {
+  for (const value of ["yes", [], 3, null]) {
+    const result = parseOptions({ ...good, orchestratorRemote: value })
+    assert.ok(!result.ok, `expected failure for ${String(value)}`)
+    if (!result.ok) assert.match(result.errors[0], /orchestratorRemote/)
+  }
+})
+
+test("orchestratorRemote errors aggregate with errors from other options", () => {
+  const result = parseOptions({ ...good, remote: { low: "allow" }, orchestratorRemote: { write: "allow" } })
+  assert.ok(!result.ok)
+  if (result.ok) return
+  assert.equal(result.errors.length, 2)
+  assert.ok(result.errors.some((error) => error.includes("orchestratorRemote.write")))
+  assert.ok(result.errors.some((error) => error.includes("remote.low")))
+})
