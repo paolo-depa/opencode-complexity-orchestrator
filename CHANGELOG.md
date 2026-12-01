@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+### Changed
+- Release workflow: only a version with a hyphen is a prerelease (`0.x` is no longer special), and the GitHub Release body is the matching changelog section after the Build ID line.
+
 ## [0.1.0-rc.3] - 2026-12-01
 
 ### Added

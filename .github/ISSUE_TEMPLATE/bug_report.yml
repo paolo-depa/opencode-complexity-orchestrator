@@ -1,0 +1,98 @@
+name: Bug report
+description: Something the plugin does wrong or fails to do
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not report security problems here.** If the report is about a way to leak credentials, run a write or destructive command without approval, make a worker tier act remotely, or get broader permissions than configured, use the repository's Security tab and "Report a vulnerability" instead; see SECURITY.md.
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version
+      description: The version of opencode-complexity-orchestrator in use, for example 0.1.0.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: build-id
+    attributes:
+      label: Build ID
+      description: The "[build xxxxxxxx]" hash at the end of the orchestrator's description. It tells whether the running build matches the files on disk.
+      placeholder: "[build 1a2b3c4d]"
+    validations:
+      required: true
+
+  - type: input
+    id: opencode-version
+    attributes:
+      label: OpenCode version
+      description: The OpenCode version running the plugin, for example 2.4.3.
+      placeholder: "2.4.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How the plugin is installed
+      description: The value of "package" in the plugin entry of your opencode.jsonc.
+      options:
+        - npm
+        - git tag
+        - local checkout
+    validations:
+      required: true
+
+  - type: textarea
+    id: options
+    attributes:
+      label: Plugin entry options
+      description: |
+        Paste the "options" object of the plugin entry. Remove every API key, token, private repository or private id first. Model ids alone are fine.
+      render: jsonc
+      placeholder: |
+        {
+          "models": {
+            "low": "provider/small-model",
+            "medium": "provider/mid-model",
+            "high": "provider/strong-model"
+          }
+        }
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: The jobs you gave the orchestrator and the steps that led to the problem.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: The actual behaviour, including any plan, escalation, refusal or error message.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or output
+      description: Relevant console output or debug log records (`/metrics debug [n]`, with telemetry on). Redact anything private.
+      render: text
+    validations:
+      required: false

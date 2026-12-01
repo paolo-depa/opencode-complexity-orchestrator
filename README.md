@@ -1,5 +1,7 @@
 # opencode-complexity-orchestrator
 
+[![npm](https://img.shields.io/npm/v/opencode-complexity-orchestrator)](https://www.npmjs.com/package/opencode-complexity-orchestrator) [![release](https://img.shields.io/github/v/release/paolo-depa/opencode-complexity-orchestrator)](https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/latest) [![license](https://img.shields.io/github/license/paolo-depa/opencode-complexity-orchestrator)](LICENSE) [![OpenCode](https://img.shields.io/badge/OpenCode-2.4%2B-blue)](https://opencode.ai)
+
 An [OpenCode](https://opencode.ai) plugin that sorts work by complexity and sends each piece to the cheapest model that can do it.
 
 You hand the **orchestrator** a list of jobs. It splits them into small tasks, labels each `low`, `medium` or `high`, shows you the plan, and waits for your approval. Then it dispatches every task to a worker (a **tier**) running on a model you chose for that complexity. A worker that finds its task too hard refuses it instead of guessing, and the orchestrator re-plans.
@@ -15,6 +17,37 @@ you ──► orchestrator ──► plan (you approve) ──► complexity-low
 | `low` | Trivial code writing: typos, renames, small mechanical edits fully specified in one or two files. |
 | `medium` | Writing functions or similar: a new function, method or class, a bounded change in one module, plus tests. |
 | `high` | Code architecture: design decisions, interfaces and module boundaries, cross-cutting or security-sensitive work, hard debugging. |
+
+## Why
+
+Cheap models are enough for mechanical work, and a strong model is wasted on it. The plugin makes that split explicit: it shows the plan first and waits for your approval before anything runs. A worker tier that finds a task above its level refuses it instead of guessing, and the orchestrator re-plans (escalation). The three worker tiers stay local-only, and `/metrics` reports what a job cost, on demand.
+
+## Quick start
+
+Use this entry in `opencode.jsonc`; see [Install](#install) for the other ways to install and for what each field means.
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "opencode-complexity-orchestrator@latest",
+      "options": {
+        "models": {
+          "low": "provider/small-model",
+          "medium": "provider/mid-model",
+          "high": "provider/strong-model#high"
+        }
+      }
+    }
+  ]
+}
+```
+
+1. Restart or reload OpenCode so it loads the plugin.
+2. Select the **complexity-orchestrator** agent.
+3. Paste your jobs and approve the plan.
+
+Full install notes, the other `package` values and the model-binding options are in [Install](#install).
 
 ## Requirements
 
@@ -99,6 +132,39 @@ Cheaper models tend to under-estimate. Each tier is told to judge the task from 
 The three worker tiers stay strictly local: all their work is local reads and writes. A task that would need the network, a push or pull, or a package install is reported as `BLOCKED` by the worker and not attempted. This is enforced by the prompts and by each tier's permissions, which deny or ask about web tools and a list of network shell commands (`git push`, `curl`, `ssh`, `npm install`, ...). The list is best effort: a script run through an interpreter can bypass it, so for the cheaper tiers the prompts remain the main guard.
 
 Only the orchestrator may run remote git and GitHub (`gh`) commands, and only within a remote allowance; see [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator).
+
+## Demo
+
+Illustrative, not captured output. For the three sample jobs from [Use](#use), the plan might look like this:
+
+```
+plan: 3 tasks
+
+task 1  [low]     Fix the typo "projet" in README.md
+        tier:       complexity-low
+        files:      README.md
+        depends on: -
+        parallel:   yes
+
+task 2  [medium]  Add unique_words(text) to wc.py, with a test
+        tier:       complexity-medium
+        files:      wc.py, test_wc.py
+        depends on: -
+        parallel:   yes
+
+task 3  [high]    Decide whether wc.py should stream large files
+        tier:       complexity-high
+        files:      wc.py
+        depends on: task 2
+        parallel:   no
+
+tasks 1 and 2 run in parallel; task 3 waits for task 2.
+a cleanup task runs after the last task.
+
+Approve? (go / change)
+```
+
+What a finished run records is shown by the job report example in [How to run it](#how-to-run-it).
 
 ## Metrics
 

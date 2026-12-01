@@ -12,8 +12,8 @@ order, each needing the one before it.
 | Job | Needs | Permissions | What it does |
 | --- | --- | --- | --- |
 | `verify` | — | `contents: read` | Checks out without persisted credentials, sets up Node 24 with the npm cache, runs the tag/version/changelog guard, then `npm ci`, `npm run typecheck` and `npm test`. Passes `version` and `prerelease` to the later jobs. Dependency installation (which runs install scripts) is isolated here so the privileged release job never executes them. |
-| `release` | `verify` | `contents: write`, `id-token: write`, `attestations: write` | Computes the plugin build ID with `src/buildId.ts`, runs `npm pack`, writes `SHA256SUMS` (`sha256sum *.tgz`), attests build provenance for the tarball, and creates the GitHub Release with the tarball and `SHA256SUMS`, `--title` set to the tag, a `Build ID: ...` note, `--generate-notes`, and `--prerelease` when the guard said so. |
-| `publish-npm` | `release` | `contents: read`, `id-token: write` | Picks the npm dist-tag and runs `npm publish --provenance --access public` (adding `--tag next` when the guard requires it). A separate job, so an npm failure never blocks the GitHub Release above. |
+| `release` | `verify` | `contents: write`, `id-token: write`, `attestations: write` | Computes the plugin build ID with `src/buildId.ts`, runs `npm pack`, writes `SHA256SUMS` (`sha256sum *.tgz`), attests build provenance for the tarball, and creates the GitHub Release with the tarball and `SHA256SUMS`, `--title` set to the tag, a body of the `Build ID: ...` line, a blank line and the matching `## [X.Y.Z]` section from `CHANGELOG.md` (extracted by `.github/scripts/release-notes.sh`), `--generate-notes` so GitHub appends its Full Changelog link, and `--prerelease` when the guard said so. |
+| `publish-npm` | `release` | `contents: read`, `id-token: write` | Picks the npm dist-tag and runs `npm publish --provenance --access public` (adding `--tag next` when the version has a hyphen). A separate job, so an npm failure never blocks the GitHub Release above. |
 
 The workflow also has a `concurrency` group per tag with `cancel-in-progress: false`, so two
 pushes of the same tag do not run a release at the same time.
@@ -26,19 +26,27 @@ pushes of the same tag do not run a release at the same time.
 
 Any of these failing stops the run before anything is packaged or published.
 
-**Prerelease rule:** if the version starts with `0.` or contains a hyphen, the guard sets
-`prerelease=true` and the GitHub Release is created with `--prerelease`.
+**Prerelease rule:** a version that contains a hyphen is a prerelease. For it the guard sets
+`prerelease=true` and the GitHub Release is created with `--prerelease`; any other version is a
+normal release. `0.x` is not special: `0.2.0` is a normal release, like `1.2.0`.
 
-**npm dist-tag rule:** if the version contains a hyphen, `publish-npm` publishes with
-`--tag next`; otherwise it publishes without `--tag`, which means npm's default tag, `latest`.
-Note that the two rules are not the same: a `0.x` version is a **prerelease on GitHub** but is
-still published to **`latest`** on npm unless it also has a hyphen (for example `0.2.0-beta.1`).
+**npm dist-tag rule:** the same hyphen test picks the npm tag: a hyphenated version (for example
+`0.2.0-beta.1`) is published to npm under `next`; any other version, including `0.2.0`, is
+published to npm under `latest`. The two rules agree, so a prerelease is a prerelease on both
+GitHub and npm.
 
 The `publish-npm` job authenticates through npm trusted publishing (see below); no token is stored
 in the repository.
 
 All three actions are pinned to commit hashes (the version is in a comment on each line), and no
-job uses a dependency cache.
+job uses a dependency cache. The release helpers live in `.github/scripts/`, which
+`package.json`'s `files` list does not ship, so they are not in the npm package.
+
+**Release notes.** `.github/scripts/release-notes.sh <version> [changelog]` prints the body of
+the `## [<version>]` section of the changelog (heading line excluded, up to the next section
+heading or the first link reference, with blank lines trimmed). The `release` job uses it for the
+GitHub Release body and fails the run if the section is missing or empty.
+`.github/scripts/test-release-notes.sh` tests it against the real `CHANGELOG.md`.
 
 ## Releasing a version
 
@@ -59,8 +67,8 @@ Do these in order.
 6. **Commit and push main.**
 7. **Tag.** `git tag vX.Y.Z` then `git push origin vX.Y.Z`.
 8. **Watch the Release workflow** on the repository's Actions tab.
-9. **Check the GitHub Release** has the `.tgz` tarball, `SHA256SUMS`, and the `Build ID` in the
-   notes.
+9. **Check the GitHub Release** has the `.tgz` tarball, `SHA256SUMS`, the `Build ID` and the
+   changelog section for the version in the notes.
 10. **Confirm the Build ID matches** what `node scripts/reinstall.ts` reports after installing
     that release.
 
@@ -133,7 +141,8 @@ afterwards. The steps below are kept for reference (for example for a fork or a 
 ## Verified against current documentation and the live service
 
 - `gh release create` prepends `--notes` text to `--generate-notes` output (`gh release create
-  --help` says so), so the build ID appears at the top of the release body.
+  --help` says so), so the build ID and the changelog section appear at the top of the release
+  body and GitHub's Full Changelog link follows them.
 - The pinned action versions were the latest releases when this was written. Dependabot proposes
   updates to the pinned hashes.
 - Trusted publishing requirements and the `npm trust` command are as described above, from npm's

@@ -58,7 +58,7 @@ jobs:
           fi
 
           PRERELEASE="false"
-          if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then
+          if [[ "$VERSION" == *-* ]]; then
             PRERELEASE="true"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -116,7 +116,10 @@ jobs:
           subject-path: '*.tgz'
 
       # gh's --notes text is prepended to the generated notes when combined with
-      # --generate-notes, so the Build ID appears at the top of the note body.
+      # --generate-notes, so the Build ID and the changelog section appear at the
+      # top of the note body and GitHub appends its "Full Changelog" link.
+      # The version reaches the script through env, never interpolated into the
+      # shell text.
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -126,11 +129,16 @@ jobs:
           BUILD_ID: ${{ steps.build-id.outputs.build_id }}
         run: |
           set -euo pipefail
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            printf 'Build ID: %s\n\n' "$BUILD_ID"
+            ./.github/scripts/release-notes.sh "$VERSION" CHANGELOG.md
+          } > "$NOTES_FILE"
           ARGS=(
             release create "$TAG"
             ./*.tgz SHA256SUMS
             --title "$TAG"
-            --notes "Build ID: $BUILD_ID"
+            --notes "$(cat "$NOTES_FILE")"
             --generate-notes
           )
           if [[ "$PRERELEASE" == "true" ]]; then
