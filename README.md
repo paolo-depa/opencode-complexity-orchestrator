@@ -66,12 +66,13 @@ Model ids use OpenCode's own form, `provider/model` with an optional `#variant`.
 | `remote` | no | Per tier, `"deny"` or `"ask"`, for network commands and web tools. Defaults: `low` and `medium` deny, `high` asks. `"allow"` is not accepted. |
 | `orchestratorRemote` | no | The orchestrator's remote allowance for git and GitHub commands. `true` (default, enabled), `false` (off), or an object: `read` (`"allow"` default, `"ask"` or `"deny"`), `write` (`"ask"` default or `"deny"`; `"allow"` is rejected), `git` and `github` (booleans, default `true`) and `extraCommands` (extra command patterns treated as writes). See [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator). |
 | `overrides` | no | Extra instructions appended to one tier's prompt, for example `{ "low": "Use tabs." }`. |
+| `telemetry` | no | Off by default. `true` or `{ "replies": true }` keeps a small debug log in the plugin's storage; see [Debug log (optional)](#debug-log-optional). |
 
 Unknown options and unknown models or variants are errors, so a typo cannot pass silently.
 
 ### If it is misconfigured
 
-The plugin fails closed. It registers no tiers and never falls back to your session model, because a silent fallback to an expensive model would defeat the point. Only `complexity-orchestrator` is registered, marked **SETUP NEEDED**, with no tools. Select it and it lists exactly what is wrong and shows the config to add. The same problems are written to the server log.
+The plugin fails closed. It registers no tiers and never falls back to your session model, because a silent fallback to an expensive model would defeat the point. Only `complexity-orchestrator` is registered, marked **SETUP NEEDED**, with no tools. Select it and it lists exactly what is wrong and shows the config to add. This SETUP NEEDED message is the one reliable place a misconfiguration is explained. The plugin also prints the errors to `console.error`, but that output does not reach OpenCode's log file or its OTLP export: it is visible only on stderr of a private `--standalone --print-logs` run. With `telemetry` on, setup problems are also recorded in the [debug log](#debug-log-optional).
 
 ## Use
 
@@ -87,6 +88,8 @@ The plugin fails closed. It registers no tiers and never falls back to your sess
 3. Read the plan. It lists every task with its complexity, tier, files and dependencies, and what runs in parallel. When there are any, it also lists the remote actions the workers are not allowed to take but the orchestrator may, each with the exact command and the target remote or repository. **Nothing runs until you approve it** ("go", "ok", ...). Telling it to proceed without confirmation in the job text does not count.
 4. After the last task a cleanup task runs, then you get a report.
 
+Jobs are marked automatically: the orchestrator calls a silent plugin tool at the first plan of a request and again after the final report, so `/metrics` can report on the run without any setup on your side. See [Metrics](#metrics).
+
 ### Escalation
 
 Cheaper models tend to under-estimate. Each tier is told to judge the task from its wording before reading anything. If the task is above its tier, it makes no edits and answers `ESCALATE: <complexity> - <reason>` with its findings. The orchestrator then shows a **new plan** for your approval. A task is escalated at most twice.
@@ -96,6 +99,52 @@ Cheaper models tend to under-estimate. Each tier is told to judge the task from 
 The three worker tiers stay strictly local: all their work is local reads and writes. A task that would need the network, a push or pull, or a package install is reported as `BLOCKED` by the worker and not attempted. This is enforced by the prompts and by each tier's permissions, which deny or ask about web tools and a list of network shell commands (`git push`, `curl`, `ssh`, `npm install`, ...). The list is best effort: a script run through an interpreter can bypass it, so for the cheaper tiers the prompts remain the main guard.
 
 Only the orchestrator may run remote git and GitHub (`gh`) commands, and only within a remote allowance; see [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator).
+
+## Metrics
+
+A **job** is what you hand the orchestrator: it runs from the first plan of a request until that plan is exhausted. The orchestrator marks where a job starts and ends with a silent plugin tool that only it may call (the worker tiers are denied). The plugin stores only these job markers - job number, label, session id, start and end times, status, and the child session ids - and recomputes every number from OpenCode's own session records when you ask for it.
+
+`/metrics` computes a Markdown table on demand; nothing is shown automatically. It posts a message that tells the orchestrator to print the table verbatim, which starts one orchestrator turn: it costs a few cents on the orchestrator's model, and the table then stays in the chat history and is sent to the model on later turns.
+
+| Command | Shows |
+| --- | --- |
+| `/metrics` | the latest job |
+| `/metrics job <n>` | job `<n>` of this session |
+| `/metrics session [id]` | every job of the session (this one by default), summed, plus one line per job |
+| `/metrics debug [n]` | the last `n` debug records (default 20); see [Debug log (optional)](#debug-log-optional) |
+
+A job report looks like this (numbers invented):
+
+**job 7** "docs refresh" · closed · wall 2m30s
+
+| tier | n | esc | fail | busy | in | cache | out | in/n | out/n | $ |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| low | 2 | 0 | 0 | 0m24s | 5.0k | 0% | 600 | 2.5k | 0.3k | n/a |
+| medium | 3 | 1 | 0 | 1m10s | 40.0k | 75% | 2.4k | 13.3k | 0.8k | n/a |
+| high | 1 | 0 | 0 | 0m56s | 100.0k | 96% | 3.1k | 100.0k | 3.1k | $0.18 |
+| orch | - | - | - | 0m33s | 60.0k | 90% | 1.9k | - | - | $0.27 |
+| **total** | 6 | 1 | 0 | **2m30s wall** | 199.0k | - | 8.0k | - | - | ≥$0.45 |
+
+**Legend**
+- **n** dispatches; **esc** escalated; **fail** errored with no reply
+- **busy** summed time of the tier's dispatches; the total row shows wall-clock time
+- **in** all prompt tokens, cache included; **cache** share of `in` served from cache
+- **out** output plus reasoning tokens; **in/n**, **out/n** averages per dispatch
+- **$** cost recorded by OpenCode; `n/a` = the model has no known price; `≥` = partial total
+
+Money follows OpenCode's list prices: `n/a` when a model has no known price, `$0` for an explicitly free model, otherwise the cost OpenCode recorded. A total that skips an unpriced tier is partial and shown with `≥`. For tokens, `in` counts input plus cache reads and cache writes, and `out` counts output plus reasoning. `busy` sums a tier's dispatch times, while the total row shows wall-clock time (the union of the intervals). The orchestrator row is a lower bound (`≥`) when OpenCode's compaction hid its older messages. Deleted sessions take their numbers with them.
+
+## Debug log (optional)
+
+Set `"telemetry": true` in the plugin options to keep a small debug log in the plugin's own storage; `"telemetry": { "replies": true }` turns it on with an extra opt-in described below. `/metrics debug [n]` prints the last `n` records (default 20).
+
+The log is a ring of at most 500 small records. Each record is rebuilt from an allowlist, so it never holds prompts, file contents, credentials or command text. The record kinds are:
+
+- **setup**: build id, version, the option keys that failed validation, model ids the catalog does not know, and the rule counts per tier.
+- **permission**: the action class only (such as `shell` or `web`), never the resource.
+- **failure**: the error class and status of a model failure or retry.
+
+`replies: true` is meant to also allow the first 200 characters of an `ESCALATE` or `BLOCKED` reply. The record helpers for dispatches and outcomes exist in the code but are not wired in this release, so dispatch and outcome records are not emitted yet and `replies` has no visible effect.
 
 ## Remote actions by the orchestrator
 

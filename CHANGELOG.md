@@ -8,9 +8,15 @@ All notable changes to this project will be documented in this file, following [
 
 ### Added
 - Regression test that the plugin loads from a copy of `src/` with no `node_modules`.
+- Job metrics: the orchestrator marks each job's start and end with the silent `complexity_job` tool, which only it may call, and the plugin stores only job markers; every number is recomputed from OpenCode's own session records.
+- `/metrics` command (latest job, `job <n>`, `session [id]` and `debug [n]`): a Markdown table with a legend and the money and token rules, posted as a message that the orchestrator prints verbatim.
+- Opt-in `telemetry` option: a capped debug log in the plugin's storage, read with `/metrics debug [n]` (dispatch and outcome records are not emitted yet).
 
 ### Changed
 - The plugin has no runtime dependencies: `@opencode/plugin` is imported as a type only and is now a devDependency, so installing the plugin adds no packages.
+
+### Fixed
+- Documentation no longer claims that setup problems are written to the server log: the plugin's `console.error` output does not reach OpenCode's log file or its OTLP export.
 
 ## [0.1.0-rc.2] - 2026-12-01
 
@@ -36,6 +42,9 @@ code as the 0.1.0 entry below.
 - Fail-closed "setup needed" mode: a missing or invalid model registers no tiers and a tool-less orchestrator that explains the fix.
 - Local-only rule enforced by prompts and by per-tier permissions (network shell commands and web tools denied for low and medium, asked for high).
 - Orchestrator remote allowance, on by default: the worker tiers stay local-only, while the orchestrator may run plan-listed remote git and GitHub (`gh`) commands as READ (allowed), WRITE (asked per command) or DESTRUCTIVE (always denied), configured with `orchestratorRemote`.
+- Job metrics: the orchestrator marks each job's start and end with the silent `complexity_job` tool, and the plugin stores only job markers; every number is recomputed from OpenCode's own session records.
+- `/metrics` command (latest job, `job <n>`, `session [id]` and `debug [n]`): a Markdown table with a legend and the money and token rules.
+- Opt-in `telemetry` option: a capped debug log in the plugin's storage, read with `/metrics debug [n]` (dispatch and outcome records are not emitted yet).
 - Escalation protocol: a tier refuses tasks above its complexity instead of attempting them.
 - Build ID in the orchestrator description, a hash of the plugin sources.
 - `scripts/reinstall.ts` for a clean reinstall with a pass/fail checklist.

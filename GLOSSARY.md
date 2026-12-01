@@ -13,8 +13,8 @@ One self-contained unit of work, small enough for a single worker, with named fi
 _Avoid_: Ticket, job step, subtask
 
 **Job**:
-What the user hands to the orchestrator. The orchestrator splits a job into tasks.
-_Avoid_: Request, work item
+What the user hands to the orchestrator, from its first plan until the plan is exhausted. The orchestrator splits a job into tasks; approvals and re-plans after an escalation belong to the same job.
+_Avoid_: Request, work item, run
 
 **Tier**:
 The worker that handles one complexity: an agent together with the model the user bound to it.
@@ -32,9 +32,17 @@ _Avoid_: Coordinator, manager, router
 The table the orchestrator shows before any work starts: each task with its complexity, tier, files and dependencies. Nothing runs until the user approves it.
 _Avoid_: Proposal, breakdown
 
+**Plan exhausted**:
+The state in which every task of a job, including re-planned ones and the cleanup, has reached a terminal state and the final report has been given. It is what ends a job.
+_Avoid_: Done, finished
+
 **Escalation**:
 A tier refusing a task because it is more complex than that tier, and naming the complexity it belongs to. The refusing tier makes no edits.
 _Avoid_: Handoff, bounce, failure
+
+**Dispatch**:
+One task sent to one tier, as one child session. A task that escalates and is sent again counts as two dispatches.
+_Avoid_: Call, invocation, run
 
 **Local-only rule**:
 The rule that binds the worker tiers: they do all their work as local reads and writes, and anything that needs the network or changes remote state is blocked for them, not attempted.
@@ -59,3 +67,11 @@ _Avoid_: Fallback, degraded mode
 **Build ID**:
 A short hash of the plugin's own source files, shown in the orchestrator's description to prove which version is running.
 _Avoid_: Version stamp, revision
+
+**Job report**:
+The compact per-tier table for one job: dispatches, escalations, failures, time, tokens and money.
+_Avoid_: Stats, metrics report
+
+**Session report**:
+The same table summed over all the jobs of one session, with one line per job.
+_Avoid_: Total, summary
