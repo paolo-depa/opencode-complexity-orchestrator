@@ -14,6 +14,9 @@ export const AGENT_IDS = {
   high: "complexity-high",
 } as const
 
+/** The plugin tool that only the orchestrator may call (job start/end markers for metrics). */
+export const JOB_TOOL = "complexity_job" as const
+
 /**
  * What every OpenCode agent starts with. A plugin that assigns `permissions` replaces the
  * defaults, so it must restate them first; otherwise every unmatched action falls back to "ask".
@@ -73,6 +76,8 @@ export function tierPermissions(remote: Remote): Rule[] {
     { action: "webfetch", resource: "*", effect: remote },
     { action: "websearch", resource: "*", effect: remote },
     { action: "subagent", resource: "*", effect: "deny" },
+    // The orchestrator alone calls the job tool; the credential rules stay last so they win.
+    { action: JOB_TOOL, resource: "*", effect: "deny" },
     ...credentialShellRules(),
     ...credentialReadRules(),
   ]

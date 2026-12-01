@@ -2,8 +2,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { buildAgents, buildSetupNeeded } from "../../src/agents.ts"
 import { parseOptions } from "../../src/config.ts"
-import { AGENT_IDS, BASE_POLICY, REMOTE_SHELL_PATTERNS } from "../../src/permissions.ts"
-import { credentialReadRules } from "../../src/remote.ts"
+import { AGENT_IDS, BASE_POLICY, JOB_TOOL, REMOTE_SHELL_PATTERNS } from "../../src/permissions.ts"
+import { credentialReadRules, credentialShellRules } from "../../src/remote.ts"
 import { resolve, resolveCommand } from "../helpers/resolve.ts"
 
 function config(extra: Record<string, unknown> = {}) {
@@ -181,4 +181,36 @@ test("with the remote allowance enabled the orchestrator rules start with the ba
   const credentials = credentialReadRules()
   assert.deepEqual(rules.slice(0, BASE_POLICY.length), BASE_POLICY)
   assert.deepEqual(rules.slice(-credentials.length), credentials)
+})
+
+test("the job tool name is stable", () => {
+  assert.equal(JOB_TOOL, "complexity_job")
+})
+
+test("every worker tier denies the job tool for every remote setting", () => {
+  for (const remote of ["deny", "ask"] as const) {
+    const [, low, medium, high] = buildAgents(config({ remote: { low: remote, medium: remote, high: remote } }), "x")
+    for (const tier of [low, medium, high]) {
+      assert.equal(resolve(tier.permissions, JOB_TOOL, "*"), "deny", `${tier.id} (remote: ${remote})`)
+    }
+  }
+})
+
+test("the orchestrator may call the job tool with the remote allowance enabled or disabled", () => {
+  for (const orchestratorRemote of [true, false] as const) {
+    const rules = buildAgents(config({ orchestratorRemote }), "x")[0].permissions
+    assert.equal(resolve(rules, JOB_TOOL, "*"), "allow", `orchestratorRemote: ${orchestratorRemote}`)
+  }
+})
+
+test("the setup-needed agent denies the job tool", () => {
+  const rules = buildSetupNeeded(["missing models.low"], "abc12345")[0].permissions
+  assert.equal(resolve(rules, JOB_TOOL, "*"), "deny")
+})
+
+test("every worker tier keeps the credential denies as its last rules", () => {
+  const expected = [...credentialShellRules(), ...credentialReadRules()]
+  for (const tier of buildAgents(config(), "x").slice(1)) {
+    assert.deepEqual(tier.permissions.slice(-expected.length), expected, tier.id)
+  }
 })

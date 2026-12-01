@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { orchestratorPrompt, tierPrompt } from "../../src/prompts.ts"
+import { METRICS_MARKER, orchestratorPrompt, setupNeededPrompt, tierPrompt } from "../../src/prompts.ts"
+import { JOB_TOOL } from "../../src/permissions.ts"
 import { parseOptions, type Complexity } from "../../src/config.ts"
 
 function config(extra: Record<string, unknown> = {}) {
@@ -61,10 +62,42 @@ test("tier prompts are byte-identical with and without the orchestrator remote a
   for (const complexity of COMPLEXITIES) assert.equal(tierPrompt(complexity, enabled), tierPrompt(complexity, disabled))
 })
 
+test("job marking and metrics sections are present with and without the orchestrator remote allowance", () => {
+  for (const remote of [config(), config({ orchestratorRemote: false })]) {
+    const prompt = orchestratorPrompt(remote)
+    assert.match(prompt, /Job marking/)
+    assert.match(prompt, new RegExp(JOB_TOOL))
+    assert.match(prompt, /"action":"start"/)
+    assert.match(prompt, /"action":"end"/)
+    assert.match(prompt, /before the plan text/)
+    assert.ok(prompt.includes(METRICS_MARKER))
+    assert.match(prompt, /EXACTLY as given/)
+  }
+})
+
+test("METRICS_MARKER is the literal the plugin posts", () => {
+  assert.equal(METRICS_MARKER, "[complexity-orchestrator metrics]")
+})
+
+test("workers and the setup-needed prompt never hear about the job tool or the metrics marker", () => {
+  const forbidden = [JOB_TOOL, "Job marking", METRICS_MARKER]
+  for (const remote of [config(), config({ orchestratorRemote: false })]) {
+    for (const complexity of COMPLEXITIES) {
+      const prompt = tierPrompt(complexity, remote)
+      for (const text of forbidden) assert.ok(!prompt.includes(text), `${complexity} tier leaked ${text}`)
+    }
+  }
+  const setup = setupNeededPrompt(["some problem"])
+  for (const text of forbidden) assert.ok(!setup.includes(text), `setup-needed prompt leaked ${text}`)
+})
+
 test("no prompt contains a key or token", () => {
   const forbidden = /sk-[A-Za-z0-9]{8,}|glpat|BEGIN [A-Z ]*PRIVATE KEY/i
   for (const remote of [config(), config({ orchestratorRemote: false })]) {
-    assert.doesNotMatch(orchestratorPrompt(remote), forbidden)
+    const prompt = orchestratorPrompt(remote)
+    assert.doesNotMatch(prompt, forbidden)
+    // The new job-marking and metrics text carries no key, token or vendor name either.
+    assert.doesNotMatch(`${JOB_TOOL}\n${METRICS_MARKER}`, forbidden)
     for (const complexity of COMPLEXITIES) assert.doesNotMatch(tierPrompt(complexity, remote), forbidden)
   }
 })

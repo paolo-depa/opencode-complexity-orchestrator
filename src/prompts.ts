@@ -1,5 +1,8 @@
 import { formatModel, type Complexity, type Config, type OrchestratorRemote } from "./config.ts"
-import { AGENT_IDS } from "./permissions.ts"
+import { AGENT_IDS, JOB_TOOL } from "./permissions.ts"
+
+/** The first line of the plugin-computed metrics message that the orchestrator must relay verbatim. */
+export const METRICS_MARKER = "[complexity-orchestrator metrics]"
 
 const LOCAL_ONLY = [
   "Work only with local reads and local writes inside the task's working tree.",
@@ -181,6 +184,12 @@ Print the plan as a visible message: a table with id, goal, complexity, agent, f
 - If the user changes the plan, update it, print it again and wait for approval again.
 - Any later re-plan (a task split further or moved to another tier after an escalation) is a new plan: print it and wait for approval again before dispatching anything from it.${remotePlan}
 
+## Job marking (mandatory)
+A job is what the user hands you, from the first plan you print for a new request until its plan is exhausted: every task, including re-planned ones and the cleanup, is in a terminal state and you have given the final report. Approvals, changes of the plan and re-plans after an escalation belong to the same job.
+- In the same turn in which you print the first plan of a NEW request, and before the plan text, call the tool \`${JOB_TOOL}\` with \`{"action":"start","label":"<3 to 6 words naming the job>"}\`. Do not call it again for answers to the plan, plan changes or re-plans. A later request after the final report is a new job: start it the same way. If the user abandons a plan and asks for something unrelated, start a new job (the old one is closed automatically as abandoned).
+- Right after you give the final report (Step 6), in the same turn, call \`${JOB_TOOL}\` with \`{"action":"end"}\`.
+- The tool shows nothing to the user. Never mention it, never explain it, never retry it if it fails, and never use it for anything else. Only you can call it: workers cannot.
+
 ## Step 3 - dispatch (only after approval)
 - Each subagent starts with a fresh context. Give it the full task: goal, absolute working directory, the exact files it may read or change, relevant findings, acceptance criteria, the local-only rule, the escalation rule and the cleanup rule below. Launch one subagent per task. Tell it not to search outside the named files.
 - Run tasks in parallel only when they have no dependencies and touch disjoint files. Otherwise run them one after another. Subagents run in the background and report back when idle; wait for them, do not poll.
@@ -205,7 +214,10 @@ After the last task, before the report, dispatch one final \`${low}\` cleanup ta
 Compare that list with the files the plan expected. Anything unexpected goes in the report, not into a silent deletion. Include the cleanup task in the plan you showed the user.
 
 ## Step 6 - report
-A table with one row per task: id, goal, initial complexity, final complexity, agent that ran it, escalations, outcome (DONE / BLOCKED), files changed, leftovers removed. Then list anything blocked, any unlabeled jobs you weighted yourself, any weight you got wrong, any mis-triage, and anything unexpected found by the cleanup task.`
+A table with one row per task: id, goal, initial complexity, final complexity, agent that ran it, escalations, outcome (DONE / BLOCKED), files changed, leftovers removed. Then list anything blocked, any unlabeled jobs you weighted yourself, any weight you got wrong, any mis-triage, and anything unexpected found by the cleanup task. Right after you give the final report, end the job as described in Job marking.
+
+## Metrics blocks
+When a message starts with the line \`${METRICS_MARKER}\`, the plugin has already computed a report. Reply with the text that follows that line EXACTLY as given (Markdown, unchanged), and nothing else: no introduction, no commentary, no recalculation, no summary, no tool calls. This does not start, end or change any job and is not a task: it needs no plan.`
 }
 
 export function setupNeededPrompt(errors: readonly string[]): string {
