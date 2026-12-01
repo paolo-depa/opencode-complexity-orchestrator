@@ -25,7 +25,7 @@ The user's choice of model for a tier, written as `provider/model` or `provider/
 _Avoid_: Mapping, assignment
 
 **Orchestrator**:
-The primary agent that plans, asks for approval, dispatches tasks to tiers and reports. It never edits files itself.
+The primary agent that plans, asks for approval, dispatches tasks to tiers and reports. It never edits files itself, and it may run remote git and GitHub commands only within its remote allowance.
 _Avoid_: Coordinator, manager, router
 
 **Plan**:
@@ -37,8 +37,16 @@ A tier refusing a task because it is more complex than that tier, and naming the
 _Avoid_: Handoff, bounce, failure
 
 **Local-only rule**:
-The rule that all work is local reads and writes. Anything that needs the network or changes remote state is blocked, not attempted.
+The rule that binds the worker tiers: they do all their work as local reads and writes, and anything that needs the network or changes remote state is blocked for them, not attempted.
 _Avoid_: Offline mode, sandbox
+
+**Remote allowance**:
+What the orchestrator may do on remotes: which classes of remote action it may run freely, must ask the user about, or may never run.
+_Avoid_: Remote policy, network permissions
+
+**Remote action**:
+A command that reaches a git remote or GitHub, such as a fetch, a push or a pull request.
+_Avoid_: Network call, online action
 
 **Leftovers**:
 Temporary files that a worker's own run created and that are not part of the deliverable, such as caches and backups.

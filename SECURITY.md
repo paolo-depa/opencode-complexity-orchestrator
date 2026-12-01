@@ -12,10 +12,12 @@ This is a one-person project, so replies are best effort with no guaranteed resp
 
 ## Scope
 
-The plugin's central safety property is the local-only rule: workers must not use the network or change remote state.
+The plugin's central safety properties are (1) the worker tiers are local-only and (2) the orchestrator's remote access is limited to its remote allowance: reads are allowed, writes need the user's approval for each command, and destructive actions are never allowed.
 
-The shell denylist that backs this rule is documented in the README as best effort. Running a command through an interpreter (for example `python -c`) can bypass it, so such bypasses of the denylist alone are known limitations.
+The shell denylist that backs the local-only rule is documented in the README as best effort. Running a command through an interpreter (for example `python -c`) can bypass it, so such bypasses of the denylist alone are known limitations.
 
-Reports of other ways around the local-only rule, ways to make a tier run with broader permissions than configured, or ways to make the plugin leak configuration are welcome.
+Two more known limitations apply to the orchestrator's remote allowance: the target repository restriction is enforced by the prompt only, and choosing "Allow always" on an approval prompt saves a permanent allow.
+
+Reports of ways to make a write or destructive command run without approval, ways to make credentials leak, ways to make a worker tier act remotely, or ways to run with broader permissions than configured are welcome.
 
 Dependencies are monitored with Dependabot.

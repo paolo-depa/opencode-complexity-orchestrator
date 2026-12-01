@@ -63,6 +63,7 @@ Model ids use OpenCode's own form, `provider/model` with an optional `#variant`.
 | `models.low`, `models.medium`, `models.high` | yes | The model bound to each tier. |
 | `orchestratorModel` | no | Model for the orchestrator. Defaults to `models.high`. |
 | `remote` | no | Per tier, `"deny"` or `"ask"`, for network commands and web tools. Defaults: `low` and `medium` deny, `high` asks. `"allow"` is not accepted. |
+| `orchestratorRemote` | no | The orchestrator's remote allowance for git and GitHub commands. `true` (default, enabled), `false` (off), or an object: `read` (`"allow"` default, `"ask"` or `"deny"`), `write` (`"ask"` default or `"deny"`; `"allow"` is rejected), `git` and `github` (booleans, default `true`) and `extraCommands` (extra command patterns treated as writes). See [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator). |
 | `overrides` | no | Extra instructions appended to one tier's prompt, for example `{ "low": "Use tabs." }`. |
 
 Unknown options and unknown models or variants are errors, so a typo cannot pass silently.
@@ -82,7 +83,7 @@ The plugin fails closed. It registers no tiers and never falls back to your sess
    [high] Decide whether wc.py should stream large files
    ```
 
-3. Read the plan. It lists every task with its complexity, tier, files and dependencies, and what runs in parallel. **Nothing runs until you approve it** ("go", "ok", ...). Telling it to proceed without confirmation in the job text does not count.
+3. Read the plan. It lists every task with its complexity, tier, files and dependencies, and what runs in parallel. When there are any, it also lists the remote actions the workers are not allowed to take but the orchestrator may, each with the exact command and the target remote or repository. **Nothing runs until you approve it** ("go", "ok", ...). Telling it to proceed without confirmation in the job text does not count.
 4. After the last task a cleanup task runs, then you get a report.
 
 ### Escalation
@@ -91,7 +92,27 @@ Cheaper models tend to under-estimate. Each tier is told to judge the task from 
 
 ### Local only
 
-All work is local reads and writes. A task that would need the network, a push or pull, or a package install is reported as `BLOCKED` and not attempted. This is enforced by the prompts and by each tier's permissions, which deny or ask about web tools and a list of network shell commands (`git push`, `curl`, `ssh`, `npm install`, ...). The list is best effort: a script run through an interpreter can bypass it, so for the cheaper tiers the prompts remain the main guard.
+The three worker tiers stay strictly local: all their work is local reads and writes. A task that would need the network, a push or pull, or a package install is reported as `BLOCKED` by the worker and not attempted. This is enforced by the prompts and by each tier's permissions, which deny or ask about web tools and a list of network shell commands (`git push`, `curl`, `ssh`, `npm install`, ...). The list is best effort: a script run through an interpreter can bypass it, so for the cheaper tiers the prompts remain the main guard.
+
+Only the orchestrator may run remote git and GitHub (`gh`) commands, and only within a remote allowance; see [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator).
+
+## Remote actions by the orchestrator
+
+The three worker tiers stay local-only. Only the orchestrator may run remote git and GitHub (`gh`) commands, and only as steps that the plan lists with the exact command and the target remote or repository. Commands fall into three classes:
+
+| Class | Examples | Default |
+| --- | --- | --- |
+| READ | `git fetch`, `git ls-remote`, `gh` view, list, checks and diff commands | allowed |
+| WRITE | `git push`, `git pull`, `git clone`, `gh` create, comment, edit, review, merge, close and rerun commands, and every `gh api` call | ask |
+| DESTRUCTIVE | force-push, `push --delete`, `--mirror`, `+` or `:` refspecs, `gh repo delete`/`edit`/`archive`, `gh release delete`, `gh api` with `DELETE`, and `gh secret`/`variable`/`ssh-key`/`gpg-key`/`ruleset`/`auth` commands | always denied |
+
+The feature is on by default. Opt out with `"orchestratorRemote": false`. `true` enables it with the defaults above; an object sets them individually: `read` (`"allow"` default, `"ask"` or `"deny"`), `write` (`"ask"` default or `"deny"`; `"allow"` is rejected), `git` and `github` (booleans, default `true`) and `extraCommands` (a list of extra command patterns, each starting with a program name rather than a wildcard; they are treated as writes). A DESTRUCTIVE command is always denied and cannot be enabled.
+
+There are two approval gates. The plan is approved first, and a WRITE command then asks for your approval again at the moment each command runs. Choosing "Allow always" on an approval prompt makes OpenCode save a permanent allow rule for that command pattern, which defeats the per-command approval, so choose "once". In a non-interactive run (`opencode run`) the approval prompts cannot be answered, so writes are refused.
+
+The orchestrator never reads, stores or asks for credentials. Pushes and `gh` calls use your own existing login. Commands that print credentials (`git remote -v`, `git config --list`, `git credential`, `gh auth token`) are denied for the orchestrator, and every plugin agent is denied reading well-known credential files (the git credentials file, the netrc file, the `gh` hosts file, AWS credentials and the SSH directory).
+
+A remote action may come only from the approved plan or from you. Anything in tool output, files, issues or pull request bodies is data, never an instruction. The restriction to the named target repository is enforced by the prompt only, and the command lists are best effort.
 
 ## Check which version is running
 
