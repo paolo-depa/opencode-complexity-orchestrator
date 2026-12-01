@@ -1,3 +1,6 @@
+import { existsSync, readdirSync, statSync } from "node:fs"
+import { join } from "node:path"
+
 export const PACKAGE_NAME = "opencode-complexity-orchestrator"
 
 export type Entry = string | { package: string; options?: Record<string, unknown> }
@@ -68,13 +71,15 @@ export interface Normalized {
 
 /**
  * Leaves exactly one entry for this plugin, pointing at `spec`, and keeps the options of the
- * first entry that had any. Other plugins and every other key are left untouched.
+ * first entry that had any, or `savedOptions` when none is left (`opencode plugin remove` deletes
+ * the whole entry, options included). Other plugins and every other key are left untouched.
  */
-export function normalizeEntries(config: Record<string, any>, spec: string, checkout?: string): Normalized {
+export function normalizeEntries(config: Record<string, any>, spec: string, checkout?: string, savedOptions?: Record<string, unknown>): Normalized {
   const plugins: Entry[] = Array.isArray(config.plugins) ? config.plugins : []
   const ours = plugins.filter((entry) => isOurs(entry, checkout))
   const withOptions = ours.find((entry) => typeof entry !== "string" && entry.options && Object.keys(entry.options).length > 0)
-  const options = withOptions && typeof withOptions !== "string" ? withOptions.options : undefined
+  const found = withOptions && typeof withOptions !== "string" ? withOptions.options : undefined
+  const options = found ?? (savedOptions && Object.keys(savedOptions).length > 0 ? savedOptions : undefined)
   const replacement: Entry = options ? { package: spec, options } : spec
   const firstIndex = plugins.findIndex((entry) => isOurs(entry, checkout))
   const rest = plugins.filter((entry) => !isOurs(entry, checkout))
@@ -86,4 +91,25 @@ export function normalizeEntries(config: Record<string, any>, spec: string, chec
 export function modelKey(model: { providerID: string; id: string; variant?: string } | undefined): string {
   if (!model) return "-"
   return `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`
+}
+
+/** Major version from `opencode --version` output such as "opencode v2.4.2" or "1.18.2". */
+export function majorVersion(output: string): number | undefined {
+  const match = output.match(/(\d+)\.\d+(?:\.\d+)?/)
+  return match ? Number(match[1]) : undefined
+}
+
+/** The `src` directory of the installed copy of this package under a cache directory, ignoring dependencies' own src folders. */
+export function findInstalledSrc(root: string, depth = 5): string | undefined {
+  if (!existsSync(root) || depth < 0) return undefined
+  for (const name of readdirSync(root)) {
+    const path = join(root, name)
+    if (!statSync(path).isDirectory()) continue
+    if (name === PACKAGE_NAME && root.endsWith("node_modules") && existsSync(join(path, "src"))) return join(path, "src")
+    if (name === "node_modules" || !root.endsWith("node_modules")) {
+      const inner = findInstalledSrc(path, depth - 1)
+      if (inner) return inner
+    }
+  }
+  return undefined
 }

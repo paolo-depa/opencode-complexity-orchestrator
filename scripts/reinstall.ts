@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Reinstalls the plugin cleanly and proves which version is running.
 // Usage: node scripts/reinstall.ts [--spec <package|path>] [--config <file>] [--directory <dir>] [--bin <opencode>] [--restart]
-import { execFileSync } from "node:child_process"
+// The opencode binary is looked up on PATH and in the usual install locations unless --bin or OPENCODE_BIN is given.
+import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { computeBuildId } from "../src/buildId.ts"
-import { hasComments, isLocalSpec, modelKey, normalizeEntries, PACKAGE_NAME, parseConfig } from "./lib.ts"
+import { findInstalledSrc, hasComments, isLocalSpec, majorVersion, modelKey, normalizeEntries, PACKAGE_NAME, parseConfig } from "./lib.ts"
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -17,7 +18,30 @@ function arg(name: string): string | undefined {
 }
 const flag = (name: string) => process.argv.includes(`--${name}`)
 
-const bin = arg("bin") ?? process.env.OPENCODE_BIN ?? "opencode"
+function versionOf(candidate: string): number | undefined {
+  const result = spawnSync(candidate, ["--version"], { encoding: "utf8" })
+  return result.status === 0 ? majorVersion(`${result.stdout}${result.stderr}`) : undefined
+}
+
+function resolveBin(): string {
+  const explicit = arg("bin") ?? process.env.OPENCODE_BIN
+  if (explicit) {
+    const major = versionOf(explicit)
+    if (major === undefined) throw new Error(`cannot run ${explicit} --version`)
+    if (major < 2) throw new Error(`${explicit} is OpenCode ${major}.x; this plugin needs OpenCode 2 or newer`)
+    return explicit
+  }
+  const candidates = ["opencode", join(homedir(), ".opencode", "bin", "opencode"), "/opt/OpenCode/resources/opencode-cli", "/Applications/OpenCode.app/Contents/Resources/opencode-cli"]
+  const seen = candidates.map((candidate) => ({ candidate, major: versionOf(candidate) })).filter((entry) => entry.major !== undefined)
+  const found = seen.find((entry) => (entry.major as number) >= 2)
+  if (!found) {
+    const older = seen.map((entry) => `${entry.candidate} (version ${entry.major}.x)`).join(", ")
+    throw new Error(`could not find an OpenCode 2 binary${older ? `; found only: ${older}` : ""}. Pass --bin <path> or set OPENCODE_BIN.`)
+  }
+  console.log(`using ${found.candidate}`)
+  return found.candidate
+}
+const bin = resolveBin()
 const directory = resolve(arg("directory") ?? process.cwd())
 const configHome = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode")
 const cacheHome = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "opencode")
@@ -35,6 +59,7 @@ function opencode(args: string[], allowFailure = false): string {
   try {
     return execFileSync(bin, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
   } catch (error: any) {
+    if (error.code === "ENOENT") throw new Error(`cannot run ${bin}: not found. Pass --bin <path> or set OPENCODE_BIN.`)
     if (allowFailure) return String(error.stdout ?? "") + String(error.stderr ?? "")
     throw new Error(`${bin} ${args.join(" ")} failed: ${String(error.stderr ?? error.message).trim()}`)
   }
@@ -81,28 +106,41 @@ async function main() {
   let config = parseConfig(text)
 
   const before = normalizeEntries(config, "placeholder", checkout)
+  const savedOptions = before.options
   const existing = (Array.isArray(config.plugins) ? config.plugins : []).find((entry: any) => (typeof entry === "string" ? entry : entry.package).includes(PACKAGE_NAME) || (typeof entry === "string" ? entry : entry.package) === checkout)
   const spec = arg("spec") ?? (existing ? (typeof existing === "string" ? existing : existing.package) : checkout)
   const local = isLocalSpec(spec)
   console.log(`  spec: ${spec} (${local ? "local directory" : "package"}), plugin entries found: ${before.found}`)
 
-  step("Remove the old install and purge leftovers")
-  if (!local) opencode(["plugin", "remove", spec], true)
-  purge("cached install(s)", cacheInstalls())
-  purge("stray agent/command/plugin file(s)", leftoverFiles())
+  const restoreEntry = () => {
+    const current = parseConfig(readFileSync(configFile, "utf8"))
+    const result = normalizeEntries(current, spec, checkout, savedOptions)
+    writeFileSync(configFile, `${JSON.stringify(result.config, null, 2)}\n`)
+    return result
+  }
 
-  step("Install")
-  if (local) {
-    if (!existsSync(join(spec, "package.json"))) throw new Error(`${spec} is not a plugin directory`)
-    console.log("  local directory: nothing to install, OpenCode loads it in place")
-  } else {
-    console.log(opencode(["plugin", "add", spec]).trim().split("\n").map((line) => `  ${line}`).join("\n"))
+  let normalized: ReturnType<typeof normalizeEntries>
+  try {
+    step("Remove the old install and purge leftovers")
+    if (!local) opencode(["plugin", "remove", spec], true)
+    purge("cached install(s)", cacheInstalls())
+    purge("stray agent/command/plugin file(s)", leftoverFiles())
+
+    step("Install")
+    if (local) {
+      if (!existsSync(join(spec, "package.json"))) throw new Error(`${spec} is not a plugin directory`)
+      console.log("  local directory: nothing to install, OpenCode loads it in place")
+    } else {
+      console.log(opencode(["plugin", "add", spec]).trim().split("\n").map((line) => `  ${line}`).join("\n"))
+    }
+  } catch (error) {
+    restoreEntry()
+    console.log("  the config entry and its options were restored after the failure")
+    throw error
   }
 
   step("Normalize the config entry (exactly one, options preserved)")
-  config = parseConfig(readFileSync(configFile, "utf8"))
-  const normalized = normalizeEntries(config, spec, checkout)
-  writeFileSync(configFile, `${JSON.stringify(normalized.config, null, 2)}\n`)
+  normalized = restoreEntry()
   console.log(`  entries before: ${normalized.found}, after: 1, options kept: ${normalized.options ? "yes" : "none set"}`)
 
   step("Reload")
@@ -117,8 +155,7 @@ async function main() {
   }
 
   step("Verify")
-  const root = local ? spec : (cacheInstalls().map((path) => find(path, (name, p) => name === "index.ts" && basename(dirname(p)) === "src", 6)[0]).find(Boolean) ?? "")
-  const srcDir = local ? join(spec, "src") : root ? dirname(root) : ""
+  const srcDir = local ? join(spec, "src") : cacheInstalls().map((path) => findInstalledSrc(path)).find(Boolean)
   const expected = srcDir && existsSync(srcDir) ? computeBuildId(srcDir) : undefined
 
   let found: any[] = []
