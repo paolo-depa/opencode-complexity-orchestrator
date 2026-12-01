@@ -29,7 +29,7 @@ Add the plugin and your model bindings to the `plugins` array of your global `op
 {
   "plugins": [
     {
-      "package": "github:<your-github-user>/opencode-complexity-orchestrator",
+      "package": "github:paolo-depa/opencode-complexity-orchestrator",
       "options": {
         "models": {
           "low": "provider/small-model",
@@ -89,7 +89,7 @@ The orchestrator's description ends with `[build xxxxxxxx]`, a hash of the plugi
 
 ```sh
 node scripts/reinstall.ts                      # local checkout, loaded in place
-node scripts/reinstall.ts --spec github:<your-github-user>/opencode-complexity-orchestrator
+node scripts/reinstall.ts --spec github:paolo-depa/opencode-complexity-orchestrator
 ```
 
 The script removes the old install and any cached copy, removes stray `complexity-*` agent or command files, makes sure the config has exactly one entry (keeping your options), reloads, and prints a pass/fail checklist: one entry, no leftovers, tiers registered and bound as configured, and the running build equal to the build on disk. It exits non-zero on any failure. It does not restart the background service unless you pass `--restart`, because that ends running sessions. It refuses to run on a config that contains comments, since it would drop them. Approvals you gave with "Allow always" and your sessions are stored by OpenCode and are not touched.

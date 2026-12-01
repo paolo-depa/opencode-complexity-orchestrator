@@ -23,5 +23,11 @@
   "devDependencies": {
     "typescript": "^5.6.0",
     "@types/node": "^24.0.0"
-  }
+  },
+  "author": "Paolo De Pasquale",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/paolo-depa/opencode-complexity-orchestrator.git"
+  },
+  "homepage": "https://github.com/paolo-depa/opencode-complexity-orchestrator#readme"
 }
