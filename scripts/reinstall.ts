@@ -98,28 +98,41 @@ async function main() {
   }
 
   let normalized: ReturnType<typeof normalizeEntries>
-  try {
+  if (local) {
+    // Validate before touching anything so a bad directory changes nothing.
+    if (!existsSync(join(spec, "package.json"))) throw new Error(`${spec} is not a plugin directory`)
+
+    // Point the config at the local directory first, then purge; otherwise OpenCode's
+    // background installer re-fetches the package while the entry still names it.
+    step("Normalize the config entry (exactly one, options preserved)")
+    normalized = restoreEntry()
+    console.log(`  entries before: ${normalized.found}, after: 1, options kept: ${normalized.options ? "yes" : "none set"}`)
+
     step("Remove the old install and purge leftovers")
-    if (!local) opencode(["plugin", "remove", spec], true)
     purge("cached install(s)", cacheInstalls())
     purge("stray agent/command/plugin file(s)", leftoverFiles())
 
     step("Install")
-    if (local) {
-      if (!existsSync(join(spec, "package.json"))) throw new Error(`${spec} is not a plugin directory`)
-      console.log("  local directory: nothing to install, OpenCode loads it in place")
-    } else {
-      console.log(opencode(["plugin", "add", spec]).trim().split("\n").map((line) => `  ${line}`).join("\n"))
-    }
-  } catch (error) {
-    restoreEntry()
-    console.log("  the config entry and its options were restored after the failure")
-    throw error
-  }
+    console.log("  local directory: nothing to install, OpenCode loads it in place")
+  } else {
+    try {
+      step("Remove the old install and purge leftovers")
+      opencode(["plugin", "remove", spec], true)
+      purge("cached install(s)", cacheInstalls())
+      purge("stray agent/command/plugin file(s)", leftoverFiles())
 
-  step("Normalize the config entry (exactly one, options preserved)")
-  normalized = restoreEntry()
-  console.log(`  entries before: ${normalized.found}, after: 1, options kept: ${normalized.options ? "yes" : "none set"}`)
+      step("Install")
+      console.log(opencode(["plugin", "add", spec]).trim().split("\n").map((line) => `  ${line}`).join("\n"))
+    } catch (error) {
+      restoreEntry()
+      console.log("  the config entry and its options were restored after the failure")
+      throw error
+    }
+
+    step("Normalize the config entry (exactly one, options preserved)")
+    normalized = restoreEntry()
+    console.log(`  entries before: ${normalized.found}, after: 1, options kept: ${normalized.options ? "yes" : "none set"}`)
+  }
 
   step("Reload")
   if (flag("restart")) {
@@ -152,6 +165,12 @@ async function main() {
 
   check(entriesNow.length === 1, "exactly one plugin entry in the config", `${entriesNow.length}`)
   check(leftoverFiles().length === 0, "no stray agent, command or plugin files", leftoverFiles().join(", ") || undefined)
+  if (local) {
+    // Give the background installer a moment to stop re-fetching before failing the check.
+    for (let attempt = 0; attempt < 5 && cacheInstalls().length > 0; attempt++) {
+      await new Promise((done) => setTimeout(done, 2000))
+    }
+  }
   const installs = cacheInstalls()
   check(local ? installs.length === 0 : installs.length === 1, local ? "no cached package copies" : "exactly one cached package copy", `${installs.length}`)
   check(Boolean(orchestrator), "orchestrator is registered")
