@@ -1,0 +1,595 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import type { Plugin } from "@opencode/plugin"
+import {
+  collectSetup,
+  fromChildCreated,
+  fromDispatch,
+  fromFailure,
+  fromPermissionAsked,
+  watchTelemetry,
+} from "../../../src/telemetry/collect.ts"
+import type { ChildCreated } from "../../../src/metrics/events.ts"
+import type { Dispatch } from "../../../src/metrics/types.ts"
+import type { NewTelemetryRecord, RecordSink, TelemetryOptions } from "../../../src/telemetry/types.ts"
+
+// ---- Type-level assertion -----------------------------------------------------------------------------------
+
+// `watchTelemetry` must accept the real `ctx.event` port.
+const _check: (
+  e: Plugin.Context["event"],
+  s: RecordSink,
+  sig: AbortSignal,
+  d?: { sleep?: (ms: number, signal: AbortSignal) => Promise<void> },
+) => Promise<void> = watchTelemetry
+
+// ---- Helpers ------------------------------------------------------------------------------------------------
+
+const ZERO_TOKENS = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 }
+
+function dispatch(overrides: Partial<Dispatch> & { outcome: Dispatch["outcome"] }): Dispatch {
+  return {
+    childID: "child-1",
+    parentID: "parent-1",
+    tier: "medium",
+    created: 1,
+    running: false,
+    tokens: ZERO_TOKENS,
+    cost: undefined,
+    price: "free",
+    ...overrides,
+  }
+}
+
+function child(overrides: Partial<ChildCreated> = {}): ChildCreated {
+  return { parentID: "parent-1", childID: "child-1", tier: "low", created: 1, ...overrides }
+}
+
+function event(type: string, data: unknown, created = 1): unknown {
+  return { id: `evt-${created}-${type}`, created, type, data }
+}
+
+function abortPromise(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    signal.addEventListener("abort", () => resolve(), { once: true })
+  })
+}
+
+interface FakeScript {
+  readonly events?: readonly unknown[]
+  readonly idle?: boolean
+  readonly throwSync?: boolean
+  readonly throwAfter?: boolean
+}
+
+interface FakePort {
+  readonly subscribeCount: number
+  subscribe(options?: { readonly types?: readonly string[]; readonly signal?: AbortSignal }): AsyncIterable<unknown>
+}
+
+function makeEventPort(scripts: readonly FakeScript[]): FakePort {
+  let subscribeCount = 0
+  return {
+    get subscribeCount(): number {
+      return subscribeCount
+    },
+    subscribe(options?: { readonly types?: readonly string[]; readonly signal?: AbortSignal }): AsyncIterable<unknown> {
+      const script = scripts[Math.min(subscribeCount, scripts.length - 1)]
+      const signal = options?.signal
+      subscribeCount += 1
+      if (script?.throwSync === true) throw new Error("subscribe failed")
+      async function* iterate(): AsyncGenerator<unknown> {
+        for (const ev of script?.events ?? []) {
+          if (signal?.aborted === true) return
+          yield ev
+        }
+        if (script?.throwAfter === true) throw new Error("stream failed")
+        if (script?.idle === true && signal !== undefined) await abortPromise(signal)
+      }
+      return iterate()
+    },
+  }
+}
+
+function makeSink(throwOn: (n: number) => boolean = () => false): { sink: RecordSink; records: NewTelemetryRecord[]; writes: number } {
+  const records: NewTelemetryRecord[] = []
+  let writes = 0
+  const sink: RecordSink = {
+    write(record) {
+      writes += 1
+      if (throwOn(writes)) throw new Error("sink write failed")
+      records.push(record)
+    },
+    read() {
+      return Promise.resolve([])
+    },
+  }
+  return {
+    sink,
+    records,
+    get writes() {
+      return writes
+    },
+  }
+}
+
+function makeDeps(controller: AbortController, sleeps: number[], abortAfter: number) {
+  return {
+    sleep: async (ms: number): Promise<void> => {
+      sleeps.push(ms)
+      if (sleeps.length >= abortAfter) controller.abort()
+    },
+  }
+}
+
+// ---- collectSetup -------------------------------------------------------------------------------------------
+
+test("collectSetup keeps only option keys and never their values", () => {
+  const record = collectSetup({
+    buildId: "build-1",
+    version: "1.2.3",
+    optionErrors: [
+      'models.low: "secret/model" is not in provider/model form',
+      'orchestratorRemote.write must be "ask" or "deny" (never "allow": ...)',
+      'unknown option "x" (valid options: models, telemetry)',
+      'models.high: "SECRET-MODEL/abc" has an empty or malformed #variant',
+    ],
+    unknownModels: ["acme/known-id"],
+    rules: { low: 1, medium: 2, high: 3 },
+  })
+
+  assert.equal(record.kind, "setup")
+  if (record.kind !== "setup") return
+  assert.deepEqual(record.optionErrors, ["models.low", "orchestratorRemote.write", "unknown option", "models.high"])
+  assert.deepEqual(record.unknownModels, ["acme/known-id"])
+  assert.deepEqual(record.rules, { low: 1, medium: 2, high: 3 })
+
+  const serialized = JSON.stringify(record)
+  for (const marker of ["secret/model", "SECRET-MODEL", "valid options", '"x"']) {
+    assert.ok(!serialized.includes(marker), `record must not contain ${marker}`)
+  }
+})
+
+test("collectSetup keeps at most 20 option keys", () => {
+  const messages = Array.from({ length: 25 }, (_, i) => `models.slot${i}: "value-${i}" is not valid`)
+  const record = collectSetup({
+    buildId: "b",
+    version: "v",
+    optionErrors: messages,
+    unknownModels: [],
+    rules: { low: 1, medium: 2, high: 3 },
+  })
+  assert.equal(record.kind, "setup")
+  if (record.kind !== "setup") return
+  assert.equal(record.optionErrors.length, 20)
+  assert.equal(record.optionErrors[0], "models.slot0")
+  assert.equal(record.optionErrors[19], "models.slot19")
+  const serialized = JSON.stringify(record)
+  for (const marker of ["value-0", "value-19", "value-24"]) {
+    assert.ok(!serialized.includes(marker), `record must not contain ${marker}`)
+  }
+})
+
+// ---- fromChildCreated ---------------------------------------------------------------------------------------
+
+test("fromChildCreated builds a dispatch record with model and job", () => {
+  const record = fromChildCreated(child({ parentID: "p", childID: "c", tier: "high" }), "acme/model", 4)
+  assert.deepEqual(record, {
+    kind: "dispatch",
+    parentID: "p",
+    childID: "c",
+    tier: "high",
+    model: "acme/model",
+    job: 4,
+  })
+})
+
+test("fromChildCreated omits unknown model and job", () => {
+  const record = fromChildCreated(child(), undefined, undefined)
+  assert.deepEqual(record, { kind: "dispatch", parentID: "parent-1", childID: "child-1", tier: "low" })
+})
+
+// ---- fromDispatch -------------------------------------------------------------------------------------------
+
+const repliesOn: TelemetryOptions = { replies: true }
+const repliesOff: TelemetryOptions = { replies: false }
+
+test("fromDispatch never attaches replyHead for done, even with replies on", () => {
+  const record = fromDispatch(dispatch({ outcome: "done" }), "finished!", repliesOn)
+  assert.equal(record.kind, "outcome")
+  if (record.kind !== "outcome") return
+  assert.equal(record.outcome, "done")
+  assert.ok(!("replyHead" in record))
+})
+
+test("fromDispatch never attaches replyHead for failed, even with replies on, and keeps the failure", () => {
+  const record = fromDispatch(
+    dispatch({ outcome: "failed", failure: "provider" }),
+    "failed text",
+    repliesOn,
+    500,
+  )
+  assert.equal(record.kind, "outcome")
+  if (record.kind !== "outcome") return
+  assert.equal(record.outcome, "failed")
+  assert.equal(record.failure, "provider")
+  assert.equal(record.status, 500)
+  assert.ok(!("replyHead" in record))
+})
+
+test("fromDispatch attaches a whitespace-collapsed, trimmed replyHead for escalated", () => {
+  const record = fromDispatch(
+    dispatch({ outcome: "escalated" }),
+    "  alpha   beta\n\tgamma  ",
+    repliesOn,
+  )
+  assert.equal(record.kind, "outcome")
+  if (record.kind !== "outcome") return
+  assert.equal(record.replyHead, "alpha beta gamma")
+})
+
+test("fromDispatch attaches replyHead for blocked and truncates it to 200 characters", () => {
+  const long = `  ${"word  ".repeat(100)}  `
+  const record = fromDispatch(dispatch({ outcome: "blocked" }), long, repliesOn)
+  assert.equal(record.kind, "outcome")
+  if (record.kind !== "outcome") return
+  assert.equal(record.replyHead?.length, 200)
+  assert.ok(record.replyHead?.startsWith("word word word") === true)
+  assert.ok(record.replyHead?.includes("\n") === false)
+})
+
+test("fromDispatch omits replyHead when replies are off or telemetry is false", () => {
+  for (const options of [repliesOff, false] as TelemetryOptions[]) {
+    const record = fromDispatch(dispatch({ outcome: "escalated" }), "escalating", options)
+    assert.equal(record.kind, "outcome")
+    if (record.kind !== "outcome") return
+    assert.ok(!("replyHead" in record), `no replyHead for options ${JSON.stringify(options)}`)
+  }
+})
+
+test("fromDispatch omits replyHead when there is no reply text", () => {
+  const record = fromDispatch(dispatch({ outcome: "escalated" }), undefined, repliesOn)
+  assert.equal(record.kind, "outcome")
+  if (record.kind !== "outcome") return
+  assert.ok(!("replyHead" in record))
+})
+
+test("fromDispatch records a tier and omits unknown status", () => {
+  const record = fromDispatch(dispatch({ outcome: "done", tier: "low" }), undefined, false, Number.NaN)
+  assert.equal(record.kind, "outcome")
+  if (record.kind !== "outcome") return
+  assert.equal(record.tier, "low")
+  assert.ok(!("status" in record))
+})
+
+// ---- fromPermissionAsked ------------------------------------------------------------------------------------
+
+test("fromPermissionAsked maps every built-in action class", () => {
+  const mapping: Array<[string, string]> = [
+    ["shell", "shell"],
+    ["read", "read"],
+    ["edit", "edit"],
+    ["webfetch", "web"],
+    ["websearch", "web"],
+    ["subagent", "subagent"],
+    ["complexity_job", "job-tool"],
+    ["something-else", "other"],
+  ]
+  for (const [action, expected] of mapping) {
+    const record = fromPermissionAsked({ sessionID: "s", action, effect: "ask" })
+    assert.equal(record.kind, "permission")
+    if (record.kind !== "permission") return
+    assert.equal(record.ruleClass, expected, `action ${action}`)
+  }
+})
+
+test("fromPermissionAsked uses a custom classify override and carries the effect", () => {
+  const record = fromPermissionAsked(
+    { sessionID: "s", action: "shell", effect: "deny" },
+    (action) => `custom:${action}`,
+  )
+  assert.equal(record.kind, "permission")
+  if (record.kind !== "permission") return
+  assert.equal(record.ruleClass, "custom:shell")
+  assert.equal(record.effect, "deny")
+})
+
+test("fromPermissionAsked never records resources", () => {
+  const input = {
+    sessionID: "s",
+    action: "shell",
+    effect: "ask",
+    resources: ["/etc/SECRET-RESOURCE"],
+  } as unknown as Parameters<typeof fromPermissionAsked>[0]
+  const record = fromPermissionAsked(input)
+  assert.ok(!("resources" in record))
+  assert.ok(!JSON.stringify(record).includes("SECRET-RESOURCE"))
+})
+
+// ---- fromFailure --------------------------------------------------------------------------------------------
+
+test("fromFailure maps the error type and optional status/attempt", () => {
+  const record = fromFailure({
+    sessionID: "s",
+    phase: "retry",
+    error: { type: "ProviderError", status: 429 },
+    attempt: 2,
+  })
+  assert.deepEqual(record, {
+    kind: "failure",
+    sessionID: "s",
+    phase: "retry",
+    errorClass: "ProviderError",
+    status: 429,
+    attempt: 2,
+  })
+})
+
+test("fromFailure truncates the error class to 60 characters", () => {
+  const type = "x".repeat(100)
+  const record = fromFailure({ sessionID: "s", phase: "step", error: { type } })
+  assert.equal(record.kind, "failure")
+  if (record.kind !== "failure") return
+  assert.equal(record.errorClass.length, 60)
+})
+
+test("fromFailure falls back to unknown and drops odd status/attempt values", () => {
+  const cases: Array<{ type?: unknown; status?: unknown } | undefined> = [
+    undefined,
+    {},
+    { type: 42, status: "500" },
+    { type: null, status: Number.NaN },
+    { type: {}, status: Number.POSITIVE_INFINITY },
+  ]
+  for (const error of cases) {
+    const record = fromFailure({ sessionID: "s", phase: "execution", error, attempt: Number.NaN })
+    assert.equal(record.kind, "failure")
+    if (record.kind !== "failure") return
+    assert.equal(record.errorClass, "unknown")
+    assert.ok(!("status" in record))
+    assert.ok(!("attempt" in record))
+  }
+})
+
+// ---- watchTelemetry -----------------------------------------------------------------------------------------
+
+test("watchTelemetry is assignable to the real event port type", () => {
+  assert.equal(typeof _check, "function")
+})
+
+test("watchTelemetry writes one record of the right kind for each of the four events", async () => {
+  const controller = new AbortController()
+  const { sink, records } = makeSink()
+  const sleeps: number[] = []
+  const port = makeEventPort([
+    {
+      events: [
+        event("permission.asked", { sessionID: "s1", action: "shell", resources: ["/x/SECRET"] }, 1),
+        event("session.step.failed", { sessionID: "s2", error: { type: "ProviderError", message: "SECRET" } }, 2),
+        event("session.retry.scheduled", { sessionID: "s3", attempt: 2, error: { type: "RateLimit", status: 429 } }, 3),
+        event("session.execution.failed", { sessionID: "s4", error: { type: "Unknown", status: 500 } }, 4),
+      ],
+    },
+  ])
+
+  await watchTelemetry(
+    port as unknown as Plugin.Context["event"],
+    sink,
+    controller.signal,
+    makeDeps(controller, sleeps, 1),
+  )
+
+  assert.equal(records.length, 4)
+  assert.deepEqual(
+    records.map((r) => r.kind),
+    ["permission", "failure", "failure", "failure"],
+  )
+  const [permission, step, retry, execution] = records
+  assert.equal(permission.kind, "permission")
+  if (permission.kind === "permission") {
+    assert.equal(permission.ruleClass, "shell")
+    assert.equal(permission.effect, "ask")
+  }
+  assert.equal(step.kind, "failure")
+  if (step.kind === "failure") assert.equal(step.phase, "step")
+  assert.equal(retry.kind, "failure")
+  if (retry.kind === "failure") {
+    assert.equal(retry.phase, "retry")
+    assert.equal(retry.attempt, 2)
+    assert.equal(retry.status, 429)
+  }
+  assert.equal(execution.kind, "failure")
+  if (execution.kind === "failure") {
+    assert.equal(execution.phase, "execution")
+    assert.equal(execution.status, 500)
+  }
+  assert.ok(!JSON.stringify(records).includes("SECRET"))
+})
+
+test("watchTelemetry skips malformed and unrelated events", async () => {
+  const controller = new AbortController()
+  const { sink, records } = makeSink()
+  const sleeps: number[] = []
+  const port = makeEventPort([
+    {
+      events: [
+        event("permission.asked", null, 1),
+        event("permission.asked", "not-an-object", 2),
+        event("permission.asked", { action: "shell" }, 3), // no sessionID
+        event("permission.asked", { sessionID: "s", action: 5 }, 4), // bad action
+        event("session.step.failed", { sessionID: 7, error: { type: "E" } }, 5),
+        event("session.created", { sessionID: "s" }, 6), // unrelated type
+        event("session.retry.scheduled", { sessionID: "s", attempt: 1, error: { type: "E" } }, 7), // valid
+      ],
+    },
+  ])
+
+  await watchTelemetry(
+    port as unknown as Plugin.Context["event"],
+    sink,
+    controller.signal,
+    makeDeps(controller, sleeps, 1),
+  )
+
+  assert.equal(records.length, 1)
+  assert.equal(records[0].kind, "failure")
+})
+
+test("watchTelemetry resubscribes with exponential backoff and stops on abort", async () => {
+  const controller = new AbortController()
+  const { sink } = makeSink()
+  const sleeps: number[] = []
+  const scripts: FakeScript[] = Array.from({ length: 8 }, () => ({ events: [] }))
+  const port = makeEventPort(scripts)
+
+  await watchTelemetry(
+    port as unknown as Plugin.Context["event"],
+    sink,
+    controller.signal,
+    makeDeps(controller, sleeps, 8),
+  )
+
+  assert.equal(port.subscribeCount, 8)
+  assert.deepEqual(sleeps, [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000])
+})
+
+test("watchTelemetry resets the backoff after a productive subscription", async () => {
+  const controller = new AbortController()
+  const { sink } = makeSink()
+  const sleeps: number[] = []
+  const port = makeEventPort([
+    { events: [] },
+    { events: [] },
+    { events: [event("session.execution.failed", { sessionID: "s", error: { type: "E" } })] },
+    { events: [] },
+  ])
+
+  await watchTelemetry(
+    port as unknown as Plugin.Context["event"],
+    sink,
+    controller.signal,
+    makeDeps(controller, sleeps, 4),
+  )
+
+  assert.equal(port.subscribeCount, 4)
+  assert.deepEqual(sleeps, [500, 1000, 500, 1000])
+})
+
+test("watchTelemetry stops on abort while the stream is idle and does not sleep", async () => {
+  const controller = new AbortController()
+  const { sink } = makeSink()
+  let idleReached: () => void = () => {}
+  const idle = new Promise<void>((resolve) => {
+    idleReached = resolve
+  })
+  const port: FakePort = {
+    subscribeCount: 1,
+    subscribe(options?: { readonly signal?: AbortSignal }): AsyncIterable<unknown> {
+      const signal = options?.signal
+      return (async function* (): AsyncGenerator<unknown> {
+        idleReached()
+        if (signal !== undefined) await abortPromise(signal)
+      })()
+    },
+  }
+  let sleepCalls = 0
+
+  const running = watchTelemetry(port as unknown as Plugin.Context["event"], sink, controller.signal, {
+    sleep: async () => {
+      sleepCalls += 1
+    },
+  })
+  await idle
+  await Promise.resolve()
+  controller.abort()
+  await running
+
+  assert.equal(sleepCalls, 0)
+})
+
+test("a throwing sink.write does not stop watchTelemetry", async () => {
+  const controller = new AbortController()
+  const { sink, records } = makeSink((n) => n === 1)
+  const sleeps: number[] = []
+  const port = makeEventPort([
+    {
+      events: [
+        event("session.execution.failed", { sessionID: "a", error: { type: "E1" } }, 1),
+        event("session.execution.failed", { sessionID: "b", error: { type: "E2" } }, 2),
+      ],
+    },
+  ])
+
+  await watchTelemetry(
+    port as unknown as Plugin.Context["event"],
+    sink,
+    controller.signal,
+    makeDeps(controller, sleeps, 1),
+  )
+
+  // The first write threw; the second event was still handled and written.
+  assert.equal(records.length, 1)
+  assert.equal(records[0].kind, "failure")
+  if (records[0].kind === "failure") assert.equal(records[0].sessionID, "b")
+})
+
+test("a synchronous subscribe throw is retried with backoff", async () => {
+  const controller = new AbortController()
+  const { sink } = makeSink()
+  const sleeps: number[] = []
+  const port = makeEventPort([{ throwSync: true }, { throwSync: true }])
+
+  await watchTelemetry(
+    port as unknown as Plugin.Context["event"],
+    sink,
+    controller.signal,
+    makeDeps(controller, sleeps, 2),
+  )
+
+  assert.equal(port.subscribeCount, 2)
+  assert.deepEqual(sleeps, [500, 1000])
+})
+
+// ---- Privacy ------------------------------------------------------------------------------------------------
+
+test("no record kind leaks marker strings from unexpected input places", () => {
+  const markers = ["SECRET-PROMPT-TEXT", "SECRET-RESOURCE", "SECRET-MESSAGE", "SECRET-REPLY"]
+
+  const records: NewTelemetryRecord[] = [
+    // Option error values must be dropped to their key.
+    collectSetup({
+      buildId: "b",
+      version: "v",
+      optionErrors: [`models.low: "SECRET-PROMPT-TEXT" is not provider/model`],
+      unknownModels: [],
+      rules: { low: 1, medium: 2, high: 3 },
+    }),
+    // The agent is not part of a dispatch record.
+    fromChildCreated(child({ agent: "SECRET-PROMPT-TEXT" }), "acme/model", 1),
+    // Reply text with replies off must not be kept.
+    fromDispatch(dispatch({ outcome: "escalated" }), "SECRET-REPLY", false),
+    // Reply text for done is never kept even with replies on.
+    fromDispatch(dispatch({ outcome: "done" }), "SECRET-REPLY", { replies: true }),
+    // Permission resources must not be kept.
+    fromPermissionAsked({
+      sessionID: "s",
+      action: "shell",
+      effect: "ask",
+      ...({ resources: ["SECRET-RESOURCE"] } as object),
+    } as Parameters<typeof fromPermissionAsked>[0]),
+    // Error messages and response bodies must not be kept.
+    fromFailure({
+      sessionID: "s",
+      phase: "step",
+      error: { type: "ProviderError", ...({ message: "SECRET-MESSAGE", response: { body: "SECRET-MESSAGE" } } as object) },
+    }),
+  ]
+
+  for (const record of records) {
+    const serialized = JSON.stringify(record)
+    for (const marker of markers) {
+      assert.ok(!serialized.includes(marker), `${record.kind} record leaked ${marker}: ${serialized}`)
+    }
+  }
+})

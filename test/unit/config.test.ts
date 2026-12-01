@@ -202,6 +202,71 @@ test("orchestratorRemote rejects string, array, number and null values", () => {
   }
 })
 
+test("telemetry is off by default", () => {
+  for (const options of [good, { ...good, telemetry: undefined }, { ...good, telemetry: false }]) {
+    const result = parseOptions(options)
+    assert.ok(result.ok)
+    if (result.ok) assert.equal(result.config.telemetry, false)
+  }
+})
+
+test("telemetry true turns it on without reply heads", () => {
+  const result = parseOptions({ ...good, telemetry: true })
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.telemetry, { replies: false })
+})
+
+test("telemetry object defaults replies to false", () => {
+  const result = parseOptions({ ...good, telemetry: {} })
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.telemetry, { replies: false })
+})
+
+test("telemetry replies is honoured", () => {
+  for (const replies of [true, false]) {
+    const result = parseOptions({ ...good, telemetry: { replies } })
+    assert.ok(result.ok)
+    if (result.ok) assert.deepEqual(result.config.telemetry, { replies })
+  }
+})
+
+test("telemetry rejects a non-boolean replies", () => {
+  for (const replies of ["yes", 1, null]) {
+    const result = parseOptions({ ...good, telemetry: { replies } })
+    assert.ok(!result.ok, `expected failure for replies ${JSON.stringify(replies)}`)
+    if (!result.ok) assert.deepEqual(result.errors, ["telemetry.replies must be true or false"])
+  }
+})
+
+test("telemetry rejects unknown keys", () => {
+  const result = parseOptions({ ...good, telemetry: { verbose: true } })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.deepEqual(result.errors, ["telemetry.verbose is not a valid option (valid: replies)"])
+})
+
+test("telemetry rejects string, number, array and null values", () => {
+  for (const value of ["yes", 3, [], null]) {
+    const result = parseOptions({ ...good, telemetry: value })
+    assert.ok(!result.ok, `expected failure for ${String(value)}`)
+    if (!result.ok) assert.deepEqual(result.errors, ['telemetry must be true, false or an object like { "replies": true }'])
+  }
+})
+
+test("telemetry errors aggregate with errors from other options", () => {
+  const result = parseOptions({ ...good, remote: { low: "allow" }, telemetry: { replies: "yes" } })
+  assert.ok(!result.ok)
+  if (result.ok) return
+  assert.equal(result.errors.length, 2)
+  assert.ok(result.errors.some((error) => error.includes("telemetry.replies")))
+  assert.ok(result.errors.some((error) => error.includes("remote.low")))
+})
+
+test("telemetry is listed among the valid options", () => {
+  const result = parseOptions({ ...good, bogus: true })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.match(result.errors[0], /valid options: .*\btelemetry\b/)
+})
+
 test("orchestratorRemote errors aggregate with errors from other options", () => {
   const result = parseOptions({ ...good, remote: { low: "allow" }, orchestratorRemote: { write: "allow" } })
   assert.ok(!result.ok)

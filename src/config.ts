@@ -1,3 +1,5 @@
+import type { TelemetryOptions } from "./telemetry/types.ts"
+
 export const COMPLEXITIES = ["low", "medium", "high"] as const
 export type Complexity = (typeof COMPLEXITIES)[number]
 
@@ -25,15 +27,18 @@ export interface Config {
   remote: Record<Complexity, Remote>
   overrides: Partial<Record<Complexity, string>>
   orchestratorRemote: OrchestratorRemote | false
+  telemetry: TelemetryOptions
 }
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] }
 
-const OPTION_KEYS = ["models", "orchestratorModel", "remote", "overrides", "orchestratorRemote"]
+const OPTION_KEYS = ["models", "orchestratorModel", "remote", "overrides", "orchestratorRemote", "telemetry"]
 
 const DEFAULT_REMOTE: Record<Complexity, Remote> = { low: "deny", medium: "deny", high: "ask" }
 
 const ORCHESTRATOR_REMOTE_KEYS = ["read", "write", "git", "github", "extraCommands"]
+
+const TELEMETRY_KEYS = ["replies"]
 
 const DEFAULT_ORCHESTRATOR_REMOTE: OrchestratorRemote = {
   read: "allow",
@@ -200,9 +205,31 @@ export function parseOptions(options: unknown): ParseResult {
     }
   }
 
+  let telemetry: TelemetryOptions = false
+  if (input.telemetry !== undefined && input.telemetry !== false) {
+    const value = input.telemetry
+    if (value === true) {
+      telemetry = { replies: false }
+    } else if (!isRecord(value)) {
+      errors.push('telemetry must be true, false or an object like { "replies": true }')
+    } else {
+      const telemetryConfig = { replies: false }
+      for (const key of Object.keys(value)) {
+        if (!TELEMETRY_KEYS.includes(key)) {
+          errors.push(`telemetry.${key} is not a valid option (valid: ${TELEMETRY_KEYS.join(", ")})`)
+          continue
+        }
+        const setting = value[key]
+        if (typeof setting !== "boolean") errors.push("telemetry.replies must be true or false")
+        else telemetryConfig.replies = setting
+      }
+      telemetry = telemetryConfig
+    }
+  }
+
   if (errors.length > 0) return { ok: false, errors }
   const complete = models as Record<Complexity, ModelRef>
-  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, remote, overrides, orchestratorRemote } }
+  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, remote, overrides, orchestratorRemote, telemetry } }
 }
 
 export interface AvailableModel {
