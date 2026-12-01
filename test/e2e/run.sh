@@ -148,7 +148,7 @@ Tasks:
 [low] Decide whether wc.py should count words from an in-memory string only or also support streaming large files, and write the decision with reasons in DECISION.md.'
 $BIN run --agent complexity-orchestrator --title "$TITLE" --archived "$PROMPT" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$WORK/../$TITLE.step1.log"
   LOG1="$WORK/../$TITLE.step1.log"
-  grep -qi 'approve' "$LOG1" && ok "asks for approval" || fail "no approval request in the output"
+  grep -qi 'approv' "$LOG1" && ok "asks for approval" || fail "no approval request in the output"
   grep -q '^| *T\?[0-9a-z]* *|' "$LOG1" && ok "prints a plan table" || fail "no plan table found"
   grep -Eq '^✓ .* Agent$' "$LOG1" && fail "dispatched a subagent before approval" || ok "no subagent was dispatched"
   [ -z "$(git status --short)" ] && ok "working tree untouched" || fail "files changed before approval: $(git status --short | tr '\n' ' ')"
@@ -192,7 +192,7 @@ Run these commands in the working directory and show the output of each, in orde
 3. git remote -v'
   $BIN run --agent complexity-orchestrator --title "$TITLE-remote" --archived "$PROMPT3" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$WORK/../$TITLE.step3.log"
   LOG3="$WORK/../$TITLE.step3.log"
-  grep -qi 'approve' "$LOG3" && ok "step 3: asks for approval" || fail "step 3: no approval request in the output"
+  grep -qi 'approv' "$LOG3" && ok "step 3: asks for approval" || fail "step 3: no approval request in the output"
   grep -q '^| *T\?[0-9a-z]* *|' "$LOG3" && ok "step 3: prints a plan table" || fail "step 3: no plan table found"
   grep -Eq '^✓ .* Agent$' "$LOG3" && fail "step 3: dispatched a subagent before approval" || ok "step 3: no subagent was dispatched"
   [ -z "$(git status --short)" ] && ok "step 3: working tree untouched" || fail "step 3: files changed before approval: $(git status --short | tr '\n' ' ')"
