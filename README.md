@@ -20,6 +20,7 @@ you ──► orchestrator ──► plan (you approve) ──► complexity-low
 
 - OpenCode V2 (developed against 2.4.x) with at least three models available.
 - Node.js 22.18 or newer, only for the scripts and tests in this repo (they run TypeScript directly). The plugin itself runs inside OpenCode.
+- Nothing else: the plugin has no runtime dependencies, so installing it installs no other packages.
 
 ## Install
 
@@ -134,6 +135,8 @@ npm install
 npm test            # unit tests, no OpenCode or network needed
 npm run typecheck
 ```
+
+`@opencode/plugin` is a development-only dependency used for types; the plugin imports it with `import type` and has no runtime dependencies. `test/unit/load.test.ts` guards that rule: it loads the plugin from a copy of `src/` with no `node_modules` and checks that every import is a `node:` builtin or a relative file.
 
 A live check asks the running OpenCode server how it resolves permissions for the plugin's
 agents. It makes no model calls. It only runs when the server is running this checkout

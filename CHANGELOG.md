@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+## [0.1.0-rc.3] - 2026-12-01
+
+### Added
+- Regression test that the plugin loads from a copy of `src/` with no `node_modules`.
+
+### Changed
+- The plugin has no runtime dependencies: `@opencode/plugin` is imported as a type only and is now a devDependency, so installing the plugin adds no packages.
+
 ## [0.1.0-rc.2] - 2026-12-01
 
 ### Added
@@ -32,8 +40,10 @@ code as the 0.1.0 entry below.
 - Build ID in the orchestrator description, a hash of the plugin sources.
 - `scripts/reinstall.ts` for a clean reinstall with a pass/fail checklist.
 - Unit tests and a manual end-to-end test.
+- No runtime dependencies.
 
 [Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.0...HEAD
+[0.1.0-rc.3]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0-rc.3
 [0.1.0-rc.2]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0-rc.2
 [0.1.0-rc.1]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0-rc.1
 [0.1.0]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0
