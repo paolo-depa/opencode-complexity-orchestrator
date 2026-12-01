@@ -34,7 +34,9 @@ All notable changes to this project will be documented in this file, following [
 Release candidate used to exercise the release workflow before 0.1.0. It contains the same
 code as the 0.1.0 entry below.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-01
+
+The first release on npm, published with provenance through trusted publishing (no stored token). The code is the same as `0.1.0-rc.3`.
 
 ### Added
 - `complexity-orchestrator` primary agent: splits jobs into small tasks, shows a plan and waits for approval, dispatches each task to a tier, handles escalations with a new approved plan, runs a cleanup task and reports.

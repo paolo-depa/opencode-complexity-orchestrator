@@ -34,8 +34,8 @@ Any of these failing stops the run before anything is packaged or published.
 Note that the two rules are not the same: a `0.x` version is a **prerelease on GitHub** but is
 still published to **`latest`** on npm unless it also has a hyphen (for example `0.2.0-beta.1`).
 
-The `publish-npm` job authenticates with the `NPM_TOKEN` secret. Once npm trusted publishing is
-configured for this repository and workflow (see below), the token is no longer needed.
+The `publish-npm` job authenticates through npm trusted publishing (see below); no token is stored
+in the repository.
 
 All three actions are pinned to commit hashes (the version is in a comment on each line), and no
 job uses a dependency cache.
@@ -90,13 +90,18 @@ These were switched on through the GitHub API for this repository:
 
 ### npm
 
-The package name `opencode-complexity-orchestrator` was unclaimed when this was written
-(`npm view` returned 404).
+The package `opencode-complexity-orchestrator` is published on npm. `0.1.0-rc.3` was the first
+version, published from this workflow with a granular token, and trusted publishing was set up
+afterwards. The steps below are kept for reference (for example for a fork or a new package).
 
 1. **First publish needs a token.** A trusted publisher can only be configured for a package that
    already exists on the registry, so the first release must authenticate with a token. Create a
-   granular npm access token limited to publishing this package and store it as the repository
-   secret `NPM_TOKEN` (**Settings > Secrets and variables > Actions**).
+   granular npm access token and store it as the repository secret `NPM_TOKEN` (**Settings >
+   Secrets and variables > Actions**). It needs read and write permission and **Bypass two-factor
+   authentication** ticked, or npm answers `403 Forbidden` (two-factor authentication is required).
+   Because the package does not exist yet, the token cannot be limited to it. This requires
+   `NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}` on the publish step and `registry-url` on the
+   setup-node step, which the workflow no longer has.
 2. **Then switch to trusted publishing.** After the first publish, run (npm 11.15 or newer and
    two-factor authentication on your account are required; `npx npm@^11.15.0` works if your
    installed npm is older):
@@ -107,11 +112,23 @@ The package name `opencode-complexity-orchestrator` was unclaimed when this was 
 
    npm does not check the configuration when you save it, so a wrong workflow filename only shows
    up as an authentication error on the next publish. The configuration must complete a first
-   successful publish within 2 days or it expires. Publishing through trusted publishing needs
+   successful publish within 2 days or it expires. `npm trust` needs a real login session
+   (`npm login`, then log out afterwards), not a token, and you must answer `y` at its prompt. Publishing through trusted publishing needs
    npm 11.5.1 or newer; the `publish-npm` job prints the npm version it runs with.
-3. **Then drop the token.** Delete the `NPM_TOKEN` secret and remove the `NODE_AUTH_TOKEN` line from
-   the publish step. In the package settings you can also choose "Require two-factor
-   authentication and disallow tokens".
+3. **Then drop the token.** Delete the `NPM_TOKEN` secret and revoke the token on npm. The
+   workflow already has no `NODE_AUTH_TOKEN` line. In the package settings you can also choose
+   "Require two-factor authentication and disallow tokens".
+
+### Things seen on the first publish
+
+- The registry takes a few seconds to show a new version. `npm view` right after the publish
+  can return 404, or only the placeholder `0.0.0-stage` that npm creates for a new package.
+  Wait and look again before concluding that the publish failed.
+- The first publish also set `latest` to that version, in addition to `next` for a prerelease.
+- npm 10.x reports `invalid attestation ... Someone might have tampered` from `npm audit
+  signatures` for this package. That is the old client failing to read the newer provenance
+  format: npm 11 (for example `npx npm@^11.15.0 audit signatures`) verifies it, and the tarball
+  is byte-identical to the GitHub Release asset.
 
 ## Verified against current documentation and the live service
 

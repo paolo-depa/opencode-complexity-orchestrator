@@ -53,7 +53,7 @@ Pick the value of `package` from the table. Every row uses the same entry and th
 | Git repository, no ref | `github:paolo-depa/opencode-complexity-orchestrator` | pinned to the version it first installed |
 | A local checkout | `/path/to/opencode-complexity-orchestrator` | loaded in place from disk |
 
-According to [OpenCode's plugin docs](https://opencode.ai/docs), a plugin named with `@latest`, a version range or a Git branch updates itself (checked at startup and every 24 hours), while a bare Git repository, an exact version or a commit hash stays pinned. The npm options work once the first release is published (see [CHANGELOG.md](CHANGELOG.md) and the repository's releases).
+According to [OpenCode's plugin docs](https://opencode.ai/docs), a plugin named with `@latest`, a version range or a Git branch updates itself (checked at startup and every 24 hours), while a bare Git repository, an exact version or a commit hash stays pinned. The package is published on npm (see [CHANGELOG.md](CHANGELOG.md) and the repository's releases). Provenance can be checked with npm 11 (`npm audit signatures`); npm 10 reports a false "tampered" warning.
 
 Model ids use OpenCode's own form, `provider/model` with an optional `#variant`. Open `/models` in OpenCode to see the valid ids. The configuration is reloaded when you save the file.
 
@@ -189,6 +189,7 @@ The orchestrator's description ends with `[build xxxxxxxx]`, a hash of the plugi
 
 ```sh
 node scripts/reinstall.ts                      # local checkout, loaded in place
+node scripts/reinstall.ts --spec opencode-complexity-orchestrator@latest
 node scripts/reinstall.ts --spec github:paolo-depa/opencode-complexity-orchestrator
 ```
 
