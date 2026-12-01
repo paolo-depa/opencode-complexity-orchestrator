@@ -1,0 +1,53 @@
+# Complexity orchestration
+
+An OpenCode plugin that splits a job into tasks, sorts each task by how demanding it is, and hands it to a worker bound to a model suited to that demand.
+
+## Language
+
+**Complexity**:
+The category of a task: `low`, `medium` or `high`. It is judged from what the task asks for, not from how long it feels.
+_Avoid_: Weight, difficulty, size, level
+
+**Task**:
+One self-contained unit of work, small enough for a single worker, with named files and acceptance criteria.
+_Avoid_: Ticket, job step, subtask
+
+**Job**:
+What the user hands to the orchestrator. The orchestrator splits a job into tasks.
+_Avoid_: Request, work item
+
+**Tier**:
+The worker that handles one complexity: an agent together with the model the user bound to it.
+_Avoid_: Level, worker class, agent tier
+
+**Binding**:
+The user's choice of model for a tier, written as `provider/model` or `provider/model#variant`.
+_Avoid_: Mapping, assignment
+
+**Orchestrator**:
+The primary agent that plans, asks for approval, dispatches tasks to tiers and reports. It never edits files itself.
+_Avoid_: Coordinator, manager, router
+
+**Plan**:
+The table the orchestrator shows before any work starts: each task with its complexity, tier, files and dependencies. Nothing runs until the user approves it.
+_Avoid_: Proposal, breakdown
+
+**Escalation**:
+A tier refusing a task because it is more complex than that tier, and naming the complexity it belongs to. The refusing tier makes no edits.
+_Avoid_: Handoff, bounce, failure
+
+**Local-only rule**:
+The rule that all work is local reads and writes. Anything that needs the network or changes remote state is blocked, not attempted.
+_Avoid_: Offline mode, sandbox
+
+**Leftovers**:
+Temporary files that a worker's own run created and that are not part of the deliverable, such as caches and backups.
+_Avoid_: Garbage, artifacts
+
+**Setup-needed mode**:
+The state in which a misconfigured plugin registers only a tool-less orchestrator that explains what to fix. No tier is registered.
+_Avoid_: Fallback, degraded mode
+
+**Build ID**:
+A short hash of the plugin's own source files, shown in the orchestrator's description to prove which version is running.
+_Avoid_: Version stamp, revision
