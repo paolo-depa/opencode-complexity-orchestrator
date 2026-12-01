@@ -29,5 +29,7 @@
     "type": "git",
     "url": "git+https://github.com/paolo-depa/opencode-complexity-orchestrator.git"
   },
-  "homepage": "https://github.com/paolo-depa/opencode-complexity-orchestrator#readme"
+  "homepage": "https://github.com/paolo-depa/opencode-complexity-orchestrator#readme",
+  "bugs": { "url": "https://github.com/paolo-depa/opencode-complexity-orchestrator/issues" },
+  "publishConfig": { "access": "public", "provenance": true }
 }

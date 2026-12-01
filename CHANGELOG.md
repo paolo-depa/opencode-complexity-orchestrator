@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project will be documented in this file, following [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - Unreleased
+
+### Added
+- `complexity-orchestrator` primary agent: splits jobs into small tasks, shows a plan and waits for approval, dispatches each task to a tier, handles escalations with a new approved plan, runs a cleanup task and reports.
+- Three worker tiers, `complexity-low`, `complexity-medium` and `complexity-high`, each bound to a model chosen by the user through the plugin option `models` (`provider/model` or `provider/model#variant`).
+- Optional plugin options `orchestratorModel`, `remote` (`deny` or `ask` only) and `overrides` (extra instructions per tier).
+- Fail-closed "setup needed" mode: a missing or invalid model registers no tiers and a tool-less orchestrator that explains the fix.
+- Local-only rule enforced by prompts and by per-tier permissions (network shell commands and web tools denied for low and medium, asked for high).
+- Escalation protocol: a tier refuses tasks above its complexity instead of attempting them.
+- Build ID in the orchestrator description, a hash of the plugin sources.
+- `scripts/reinstall.ts` for a clean reinstall with a pass/fail checklist.
+- Unit tests and a manual end-to-end test.
+
+[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0
