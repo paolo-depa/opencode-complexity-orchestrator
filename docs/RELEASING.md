@@ -34,8 +34,11 @@ Any of these failing stops the run before anything is packaged or published.
 Note that the two rules are not the same: a `0.x` version is a **prerelease on GitHub** but is
 still published to **`latest`** on npm unless it also has a hyphen (for example `0.2.0-beta.1`).
 
-`NPM_TOKEN` is optional when npm trusted publishing is configured for this repository and
-workflow; it is required otherwise.
+The `publish-npm` job authenticates with the `NPM_TOKEN` secret. Once npm trusted publishing is
+configured for this repository and workflow (see below), the token is no longer needed.
+
+All three actions are pinned to commit hashes (the version is in a comment on each line), and no
+job uses a dependency cache.
 
 ## Releasing a version
 
@@ -64,40 +67,62 @@ A published npm version can never be changed. Fix forward with the next patch ve
 **only** if npm has not been published yet — once npm has it, leave the tag and Release in place
 so the published artifact keeps matching.
 
-## One-time setup (only the repository owner can do these)
+## One-time setup
 
-### GitHub settings
+### GitHub settings (already applied; check them under Settings if in doubt)
 
-- **Settings > Code security:** enable Dependabot alerts, Dependabot security updates, secret
-  scanning with push protection, code scanning "default setup" (CodeQL), and private
-  vulnerability reporting (this is what [SECURITY.md](../SECURITY.md) tells reporters to use).
-- **Settings > Actions > General:** set workflow permissions to **read-only by default** (each
-  job in the release workflow then opts in to the writes it needs).
-- **Rulesets:** add one for `main` that blocks force-push and deletion, and one that restricts
-  creation and deletion of `v*` tags to admins (so only trusted maintainers can cut a release).
-- **Required status checks** on `main` can be added once a CI workflow exists; the release
-  workflow only runs on tags, so it cannot serve as a pull-request check.
+These were switched on through the GitHub API for this repository:
+
+- **Code security:** Dependabot alerts, Dependabot security updates, secret scanning with push
+  protection, private vulnerability reporting (what [SECURITY.md](../SECURITY.md) tells reporters
+  to use), and code scanning "default setup" (CodeQL, JavaScript/TypeScript and GitHub Actions).
+- **Actions > General:** workflow permissions are read-only by default; each job in the release
+  workflow opts in to the writes it needs. Actions cannot approve pull requests.
+- **Rulesets:** `protect-main` blocks deletion and force-push on the default branch.
+  `protect-release-tags` restricts creating, updating and deleting `v*` tags, with the repository
+  admin role allowed to bypass.
+- Required status checks on `main` can be added once a CI workflow exists; the release workflow
+  only runs on tags, so it cannot serve as a pull-request check.
 
 ### npm
 
-- The package name was checked as unclaimed.
-- The first publish needs a credential: create a granular npm access token limited to publishing
-  this package, and store it as the repository secret `NPM_TOKEN`
-  (**Settings > Secrets and variables > Actions**).
-- Afterwards, consider switching to npm trusted publishing (the workflow already grants
-  `id-token: write`, which trusted publishing uses) and then delete the secret.
+The package name `opencode-complexity-orchestrator` was unclaimed when this was written
+(`npm view` returned 404).
+
+1. **First publish needs a token.** A trusted publisher can only be configured for a package that
+   already exists on the registry, so the first release must authenticate with a token. Create a
+   granular npm access token limited to publishing this package and store it as the repository
+   secret `NPM_TOKEN` (**Settings > Secrets and variables > Actions**).
+2. **Then switch to trusted publishing.** After the first publish, run (npm 11.15 or newer and
+   two-factor authentication on your account are required; `npx npm@^11.15.0` works if your
+   installed npm is older):
+
+   ```sh
+   npm trust github opencode-complexity-orchestrator --file release.yml --repo paolo-depa/opencode-complexity-orchestrator --allow-publish
+   ```
+
+   npm does not check the configuration when you save it, so a wrong workflow filename only shows
+   up as an authentication error on the next publish. The configuration must complete a first
+   successful publish within 2 days or it expires. Publishing through trusted publishing needs
+   npm 11.5.1 or newer; the `publish-npm` job prints the npm version it runs with.
+3. **Then drop the token.** Delete the `NPM_TOKEN` secret and remove the `NODE_AUTH_TOKEN` line from
+   the publish step. In the package settings you can also choose "Require two-factor
+   authentication and disallow tokens".
+
+## Verified against current documentation and the live service
+
+- `gh release create` prepends `--notes` text to `--generate-notes` output (`gh release create
+  --help` says so), so the build ID appears at the top of the release body.
+- The pinned action versions were the latest releases when this was written. Dependabot proposes
+  updates to the pinned hashes.
+- Trusted publishing requirements and the `npm trust` command are as described above, from npm's
+  documentation.
 
 ## Not verified
 
-These could not be checked offline and should be confirmed against current documentation:
-
-- The exact npm trusted-publishing flow, and whether the very first publish can use it or still
-  needs a token.
-- The action versions pinned in the workflow (`actions/checkout`, `actions/setup-node`,
-  `actions/attest-build-provenance`). Dependabot will propose updates; treat its suggestions as
-  the source of truth.
-- That `gh` combines `--notes` with `--generate-notes` by **prepending** the note. The workflow
-  comment says so, but it was not verified against `gh` itself.
-- The exact `gh attestation verify` usage. To check the attestation, run GitHub's
+- That the workflow runs end to end. It has not run yet: the first tag is its real test.
+- That `opencode plugin add opencode-complexity-orchestrator@latest` resolves the package; it
+  cannot be tried until the first publish.
+- The exact flags of `gh attestation verify`. To check the attestation, run GitHub's
   `gh attestation verify` on the downloaded tarball with this repository as the owner/repo
   argument, and check its `--help` for the current flags.
