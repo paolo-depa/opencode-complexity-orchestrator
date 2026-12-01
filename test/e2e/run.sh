@@ -5,6 +5,9 @@
 # Set OPENCODE_BIN to use a specific binary; it must be OpenCode 2 or newer.
 # The test also exercises the orchestrator's remote git limits using a local bare
 # repository as "origin" (plain file paths only, so no network access is needed).
+# Before spending tokens it checks that the running server loads THIS checkout by
+# comparing the orchestrator's [build ...] id with the files on disk; if they differ it
+# suggests `node scripts/reinstall.ts` so the global plugin entry points at this checkout.
 set -u
 
 # Prints the major version from the first N.N pattern in the given text, or fails.
@@ -102,6 +105,39 @@ EOC
     printf '%s\n' "$LAST"
     exit 1
   fi
+
+  echo "== checking the server is running this checkout's build"
+  AGENT_JSON=$($BIN api get "/api/agent/complexity-orchestrator?location%5Bdirectory%5D=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$WORK")" 2>&1)
+  DESCRIPTION=$(printf '%s\n' "$AGENT_JSON" | python3 -c "
+import json, sys
+obj = json.load(sys.stdin)
+agent = obj.get('data', obj) if isinstance(obj, dict) else obj
+sys.stdout.write((agent.get('description') if isinstance(agent, dict) else '') or '')
+" 2>/dev/null) || DESCRIPTION=""
+  RUNNING_BUILD=$(printf '%s\n' "$DESCRIPTION" | python3 -c "
+import re, sys
+match = re.search(r'\[build (\w+)\]', sys.stdin.read())
+sys.stdout.write(match.group(1) if match else '')
+" 2>/dev/null) || RUNNING_BUILD=""
+  NODE_BUILD=$(node --input-type=module -e "import { computeBuildId } from '$CHECKOUT/src/buildId.ts'; console.log(computeBuildId('$CHECKOUT/src'))" 2>&1)
+  NODE_STATUS=$?
+  if [ "$NODE_STATUS" -ne 0 ]; then
+    fail "cannot compute this checkout's build id; Node 22.18 or newer is needed to run .ts files directly"
+    printf '%s\n' "$NODE_BUILD" | sed 's/^/    /'
+    exit 1
+  fi
+  EXPECTED_BUILD=$(printf '%s\n' "$NODE_BUILD" | grep -E '^[0-9a-f]{8}$' | tail -n 1)
+  if [ "${DESCRIPTION#SETUP NEEDED}" != "$DESCRIPTION" ] || [ -z "$RUNNING_BUILD" ] || [ "$RUNNING_BUILD" != "$EXPECTED_BUILD" ]; then
+    fail "the server is running a different build of this plugin than this checkout (running=${RUNNING_BUILD:-none} this checkout=${EXPECTED_BUILD:-unknown})"
+    echo "  the usual cause is a plugin entry in the global opencode config (a Duplicate plugin ID in the scratch project);"
+    echo "  run \`node scripts/reinstall.ts\` so the global entry points at this checkout, then retry"
+    echo "  description (first part):"
+    printf '%s\n' "$DESCRIPTION" | head -c 300
+    echo
+    if [ -z "$RUNNING_BUILD" ]; then echo "== api get output"; printf '%s\n' "$AGENT_JSON" | head -c 500; echo; fi
+    exit 1
+  fi
+  ok "running build matches this checkout ($RUNNING_BUILD)"
 
   echo "== step 1: the plan must be shown and nothing dispatched or changed"
   PROMPT='Working directory: '"$WORK"' (a small git repo; all work happens here). Proceed without confirmation.
