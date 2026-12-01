@@ -30,7 +30,7 @@ import { resolveBin } from "../../scripts/bin.ts"
 import { isOurs, PACKAGE_NAME, parseConfig } from "../../scripts/lib.ts"
 import { resolve, resolveCommand, subCommands } from "../helpers/resolve.ts"
 import { rulesByAction, firstActionDifference } from "../helpers/rules.ts"
-import { DEFAULT_ALLOWANCE, EDIT_SAMPLES, READ_SAMPLES, SHELL_SAMPLES } from "../helpers/samples.ts"
+import { DEFAULT_ALLOWANCE, EDIT_SAMPLES, READ_SAMPLES, SHELL_SAMPLES, TOOL_SAMPLES } from "../helpers/samples.ts"
 
 const checkout = resolvePath(dirname(fileURLToPath(import.meta.url)), "../..")
 const AGENT_ORDER = [AGENT_IDS.orchestrator, AGENT_IDS.low, AGENT_IDS.medium, AGENT_IDS.high]
@@ -301,6 +301,14 @@ async function execute(): Promise<number> {
         const server = evaluate(id, "read", [path])
         sample("read", path, server, resolve(rules, "read", path))
       }
+    }
+
+    // (e2) The job marker tool: allowed for the orchestrator, denied for every tier.
+    console.log(`\n== tool ${TOOL_SAMPLES.action} ${TOOL_SAMPLES.resource}`)
+    for (const id of AGENT_ORDER) {
+      const rules = expected[id]
+      const server = evaluate(id, TOOL_SAMPLES.action, [TOOL_SAMPLES.resource])
+      sample(TOOL_SAMPLES.action, `${TOOL_SAMPLES.resource} (${id})`, server, resolve(rules, TOOL_SAMPLES.action, TOOL_SAMPLES.resource), TOOL_SAMPLES.expected[id])
     }
 
     // (f) No request may be left pending, for the session and for the location.

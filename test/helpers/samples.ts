@@ -1,4 +1,5 @@
 import type { OrchestratorRemote } from "../../src/config.ts"
+import { AGENT_IDS, JOB_TOOL } from "../../src/permissions.ts"
 
 /*
  * Shared sample commands and paths for the remote-allowance tests and for the live-server script
@@ -227,3 +228,18 @@ export const READ_SAMPLES: { allow: string[]; deny: string[] } = {
 export const EDIT_SAMPLES: { deny: string[] } = {
   deny: ["/tmp/x", "/home/u/project/src/index.ts"],
 }
+
+/**
+ * The job marker tool: only the orchestrator may call it. The expected effect per agent id is the
+ * resolver's answer (orchestrator allow, every tier deny), checked alongside the live server.
+ */
+export const TOOL_SAMPLES = {
+  action: JOB_TOOL,
+  resource: "*",
+  expected: {
+    [AGENT_IDS.orchestrator]: "allow",
+    [AGENT_IDS.low]: "deny",
+    [AGENT_IDS.medium]: "deny",
+    [AGENT_IDS.high]: "deny",
+  },
+} as const
