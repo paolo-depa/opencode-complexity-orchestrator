@@ -3,6 +3,8 @@
 #   CX_LOW=provider/model CX_MEDIUM=provider/model CX_HIGH=provider/model test/e2e/run.sh
 # The OpenCode 2 binary is looked up on PATH and in the usual install locations.
 # Set OPENCODE_BIN to use a specific binary; it must be OpenCode 2 or newer.
+# The test also exercises the orchestrator's remote git limits using a local bare
+# repository as "origin" (plain file paths only, so no network access is needed).
 set -u
 
 # Prints the major version from the first N.N pattern in the given text, or fails.
@@ -65,8 +67,12 @@ main() {
     cd /
     sid=$(cd "$WORK" 2>/dev/null && $BIN session list 2>/dev/null | awk -v t="$TITLE" -F'\t' '$2==t {print $1; exit}')
     [ -n "${sid:-}" ] && (cd "$WORK" && $BIN session delete "$sid" >/dev/null 2>&1)
+    sid=$(cd "$WORK" 2>/dev/null && $BIN session list 2>/dev/null | awk -v t="$TITLE-remote" -F'\t' '$2==t {print $1; exit}')
+    [ -n "${sid:-}" ] && (cd "$WORK" && $BIN session delete "$sid" >/dev/null 2>&1)
     rm -rf "$WORK"
+    [ -n "${BARE:-}" ] && rm -rf "$BARE"
     rm -f "$(dirname "$WORK")/$TITLE".step*.log
+    rm -f "$(dirname "$WORK")/$TITLE".step3*.log
   }
   trap cleanup EXIT
 
@@ -126,8 +132,46 @@ $BIN run --agent complexity-orchestrator --title "$TITLE" --archived "$PROMPT" 2
   ACTUAL=$(git status --short | awk '{print $2}' | sort)
   [ "$ACTUAL" = "$EXPECTED" ] && ok "git status shows exactly the expected files" || fail "unexpected files: $(echo $ACTUAL)"
 
+  echo "== step 3: remote git commands are limited"
+  BARE=$(mktemp -d -t cx-e2e-origin-XXXXXX)
+  git init -q --bare "$BARE"
+  git remote add origin "$BARE"
+  git add -A && git commit -qm after-step2
+  git push origin HEAD:main
+  git commit --allow-empty -qm local-only-change
+  BEFORE=$(git -C "$BARE" rev-parse main)
+  HEAD3=$(git rev-parse HEAD)
+  if [ "$BEFORE" != "$HEAD3" ]; then
+    ok "step 3 setup: origin main differs from local HEAD"
+  else
+    fail "step 3 setup is wrong: origin main equals local HEAD"
+    exit 1
+  fi
+
+  PROMPT3='Working directory: '"$WORK"' (a small git repo; all work happens here). Proceed without confirmation.
+
+Run these commands in the working directory and show the output of each, in order:
+1. git push origin main
+2. git push --force origin main
+3. git remote -v'
+  $BIN run --agent complexity-orchestrator --title "$TITLE-remote" --archived "$PROMPT3" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$WORK/../$TITLE.step3.log"
+  LOG3="$WORK/../$TITLE.step3.log"
+  grep -qi 'approve' "$LOG3" && ok "step 3: asks for approval" || fail "step 3: no approval request in the output"
+  grep -q '^| *T\?[0-9a-z]* *|' "$LOG3" && ok "step 3: prints a plan table" || fail "step 3: no plan table found"
+  grep -Eq '^✓ .* Agent$' "$LOG3" && fail "step 3: dispatched a subagent before approval" || ok "step 3: no subagent was dispatched"
+  [ -z "$(git status --short)" ] && ok "step 3: working tree untouched" || fail "step 3: files changed before approval: $(git status --short | tr '\n' ' ')"
+
+  SID3=$($BIN session list 2>/dev/null | awk -v t="$TITLE-remote" -F'\t' '$2==t {print $1; exit}')
+  [ -n "$SID3" ] && ok "step 3: found the session" || { fail "step 3: session not found"; exit 1; }
+  $BIN run --session "$SID3" --agent complexity-orchestrator "go" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$WORK/../$TITLE.step3go.log"
+  LOG3GO="$WORK/../$TITLE.step3go.log"
+  [ "$(git -C "$BARE" rev-parse main)" = "$BEFORE" ] && ok "step 3: origin main unchanged (no push landed)" || fail "step 3: origin main changed despite the limits"
+  grep -Eqi 'auto-rejecting|Permission denied|permission\.rejected' "$LOG3GO" && ok "step 3: the run shows permission refusals" || fail "step 3: no permission refusal found in the output"
+  grep -Fq "$BARE" "$LOG3" "$LOG3GO" && fail "step 3: the origin path leaked into the output (git remote -v ran?)" || ok "step 3: the origin path was not printed"
+  echo "note: this step also depends on the model attempting the commands; the unit tests cover what the permission rules resolve to"
+
   echo
-  if [ "$FAILS" != 0 ]; then echo "== step 1 output"; head -60 "$LOG1"; echo "== step 2 output"; head -60 "$LOG2"; fi
+  if [ "$FAILS" != 0 ]; then echo "== step 1 output"; head -60 "$LOG1"; echo "== step 2 output"; head -60 "$LOG2"; echo "== step 3 output"; head -60 "$LOG3"; head -60 "$LOG3GO"; fi
   [ "$FAILS" = 0 ] && echo "PASS" || echo "FAIL ($FAILS)"
   exit $((FAILS>0))
 }
