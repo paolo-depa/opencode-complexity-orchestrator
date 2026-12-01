@@ -113,6 +113,23 @@ A **job** is what you hand the orchestrator: it runs from the first plan of a re
 | `/metrics session [id]` | every job of the session (this one by default), summed, plus one line per job |
 | `/metrics debug [n]` | the last `n` debug records (default 20); see [Debug log (optional)](#debug-log-optional) |
 
+### How to run it
+
+`/metrics` is a plugin command, not a model prompt. It runs only when a client executes it as a command, in one of the four forms above (`/metrics`, `/metrics job <n>`, `/metrics session [id]`, `/metrics debug [n]`).
+
+Verified on OpenCode 2.4.3: `opencode run` has no command flag in this build and sends a message beginning with `/metrics` to the model as plain text, so the plugin command does not execute and the model reports that it received no report. Any script that only sends message text behaves the same way.
+
+Scripts and API clients should use the server's command API instead:
+
+```sh
+opencode api post "/api/session/<session-id>/command" \
+  --data '{"name":"metrics","text":"session"}'
+```
+
+Replace `<session-id>` with the target session. The `text` field holds the arguments after `/metrics`: `job 3`, `debug 20`, or an empty string for the latest job. If your server is reached through a working directory, pass that directory URL-encoded. The call returns before the orchestrator finishes; the report then appears in the session's messages.
+
+The desktop and terminal composers are expected to run `/metrics` through the same command API, since the command is listed, but this has not been verified yet.
+
 A job report looks like this (numbers invented):
 
 **job 7** "docs refresh" · closed · wall 2m30s
