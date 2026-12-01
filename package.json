@@ -1,6 +1,6 @@
 {
   "name": "opencode-complexity-orchestrator",
-  "version": "0.1.0",
+  "version": "0.1.0-rc.1",
   "description": "OpenCode plugin: an orchestrator that splits jobs and routes each task to a low, medium or high complexity tier, each bound to a model you choose.",
   "type": "module",
   "license": "MIT",
@@ -30,6 +30,11 @@
     "url": "git+https://github.com/paolo-depa/opencode-complexity-orchestrator.git"
   },
   "homepage": "https://github.com/paolo-depa/opencode-complexity-orchestrator#readme",
-  "bugs": { "url": "https://github.com/paolo-depa/opencode-complexity-orchestrator/issues" },
-  "publishConfig": { "access": "public", "provenance": true }
+  "bugs": {
+    "url": "https://github.com/paolo-depa/opencode-complexity-orchestrator/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
 }

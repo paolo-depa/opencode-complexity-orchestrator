@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+## [0.1.0-rc.1] - 2026-12-01
+
+Release candidate used to exercise the release workflow before 0.1.0. It contains the same
+code as the 0.1.0 entry below.
+
 ## [0.1.0] - Unreleased
 
 ### Added
@@ -18,4 +23,5 @@ All notable changes to this project will be documented in this file, following [
 - Unit tests and a manual end-to-end test.
 
 [Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.0...HEAD
+[0.1.0-rc.1]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0-rc.1
 [0.1.0]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0
