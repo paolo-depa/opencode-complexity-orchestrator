@@ -1,0 +1,115 @@
+# opencode-complexity-orchestrator
+
+An [OpenCode](https://opencode.ai) plugin that sorts work by complexity and sends each piece to the cheapest model that can do it.
+
+You hand the **orchestrator** a list of jobs. It splits them into small tasks, labels each `low`, `medium` or `high`, shows you the plan, and waits for your approval. Then it dispatches every task to a worker (a **tier**) running on a model you chose for that complexity. A worker that finds its task too hard refuses it instead of guessing, and the orchestrator re-plans.
+
+```
+you ──► orchestrator ──► plan (you approve) ──► complexity-low     your cheap or local model
+        (no edits)                          ├─► complexity-medium  your mid model
+                                            └─► complexity-high    your strongest model
+```
+
+| Complexity | What it is for |
+| --- | --- |
+| `low` | Trivial code writing: typos, renames, small mechanical edits fully specified in one or two files. |
+| `medium` | Writing functions or similar: a new function, method or class, a bounded change in one module, plus tests. |
+| `high` | Code architecture: design decisions, interfaces and module boundaries, cross-cutting or security-sensitive work, hard debugging. |
+
+## Requirements
+
+- OpenCode V2 (developed against 2.4.x) with at least three models available.
+- Node.js 22.18 or newer, only for the scripts and tests in this repo (they run TypeScript directly). The plugin itself runs inside OpenCode.
+
+## Install
+
+Add the plugin and your model bindings to the `plugins` array of your global `opencode.jsonc` (`~/.config/opencode/opencode.jsonc`):
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:<your-github-user>/opencode-complexity-orchestrator",
+      "options": {
+        "models": {
+          "low": "provider/small-model",
+          "medium": "provider/mid-model",
+          "high": "provider/strong-model#high"
+        }
+      }
+    }
+  ]
+}
+```
+
+Model ids use OpenCode's own form, `provider/model` with an optional `#variant`. Open `/models` in OpenCode to see the valid ids. The configuration is reloaded when you save the file.
+
+## Options
+
+| Option | Required | Meaning |
+| --- | --- | --- |
+| `models.low`, `models.medium`, `models.high` | yes | The model bound to each tier. |
+| `orchestratorModel` | no | Model for the orchestrator. Defaults to `models.high`. |
+| `remote` | no | Per tier, `"deny"` or `"ask"`, for network commands and web tools. Defaults: `low` and `medium` deny, `high` asks. `"allow"` is not accepted. |
+| `overrides` | no | Extra instructions appended to one tier's prompt, for example `{ "low": "Use tabs." }`. |
+
+Unknown options and unknown models or variants are errors, so a typo cannot pass silently.
+
+### If it is misconfigured
+
+The plugin fails closed. It registers no tiers and never falls back to your session model, because a silent fallback to an expensive model would defeat the point. Only `complexity-orchestrator` is registered, marked **SETUP NEEDED**, with no tools. Select it and it lists exactly what is wrong and shows the config to add. The same problems are written to the server log.
+
+## Use
+
+1. Select the **complexity-orchestrator** agent.
+2. Paste your jobs, one per line. Labels are optional hints:
+
+   ```
+   [low] Fix the typo "projet" in README.md
+   [medium] Add unique_words(text) to wc.py, with a test
+   [high] Decide whether wc.py should stream large files
+   ```
+
+3. Read the plan. It lists every task with its complexity, tier, files and dependencies, and what runs in parallel. **Nothing runs until you approve it** ("go", "ok", ...). Telling it to proceed without confirmation in the job text does not count.
+4. After the last task a cleanup task runs, then you get a report.
+
+### Escalation
+
+Cheaper models tend to under-estimate. Each tier is told to judge the task from its wording before reading anything. If the task is above its tier, it makes no edits and answers `ESCALATE: <complexity> - <reason>` with its findings. The orchestrator then shows a **new plan** for your approval. A task is escalated at most twice.
+
+### Local only
+
+All work is local reads and writes. A task that would need the network, a push or pull, or a package install is reported as `BLOCKED` and not attempted. This is enforced by the prompts and by each tier's permissions, which deny or ask about web tools and a list of network shell commands (`git push`, `curl`, `ssh`, `npm install`, ...). The list is best effort: a script run through an interpreter can bypass it, so for the cheaper tiers the prompts remain the main guard.
+
+## Check which version is running
+
+The orchestrator's description ends with `[build xxxxxxxx]`, a hash of the plugin's source files. `scripts/reinstall.ts` compares it with the files on disk.
+
+## Reinstall cleanly
+
+```sh
+node scripts/reinstall.ts                      # local checkout, loaded in place
+node scripts/reinstall.ts --spec github:<your-github-user>/opencode-complexity-orchestrator
+```
+
+The script removes the old install and any cached copy, removes stray `complexity-*` agent or command files, makes sure the config has exactly one entry (keeping your options), reloads, and prints a pass/fail checklist: one entry, no leftovers, tiers registered and bound as configured, and the running build equal to the build on disk. It exits non-zero on any failure. It does not restart the background service unless you pass `--restart`, because that ends running sessions. It refuses to run on a config that contains comments, since it would drop them. Approvals you gave with "Allow always" and your sessions are stored by OpenCode and are not touched.
+
+## Develop
+
+```sh
+npm install
+npm test            # unit tests, no OpenCode or network needed
+npm run typecheck
+```
+
+A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results and the cleanup.
+
+```sh
+CX_LOW=provider/small CX_MEDIUM=provider/mid CX_HIGH=provider/strong test/e2e/run.sh
+```
+
+Design notes are in [GLOSSARY.md](GLOSSARY.md) and [docs/adr](docs/adr).
+
+## License
+
+MIT
