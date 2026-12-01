@@ -1,13 +1,13 @@
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
-import { Plugin } from "@opencode/plugin"
+import type { Plugin } from "@opencode/plugin"
 import { computeBuildId } from "./buildId.ts"
 import { decide, type AvailableModels, type Decision } from "./decide.ts"
 
 const PREFIX = "[opencode-complexity-orchestrator]"
 const SETTLE_MS = 1500
 
-export default Plugin.define({
+export default {
   id: "opencode-complexity-orchestrator",
   async setup(ctx) {
     const buildId = computeBuildId(dirname(fileURLToPath(import.meta.url)))
@@ -64,4 +64,4 @@ export default Plugin.define({
       await registration.dispose()
     }
   },
-})
+} satisfies Plugin.Plugin
