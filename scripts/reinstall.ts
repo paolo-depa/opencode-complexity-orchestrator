@@ -2,13 +2,14 @@
 // Reinstalls the plugin cleanly and proves which version is running.
 // Usage: node scripts/reinstall.ts [--spec <package|path>] [--config <file>] [--directory <dir>] [--bin <opencode>] [--restart]
 // The opencode binary is looked up on PATH and in the usual install locations unless --bin or OPENCODE_BIN is given.
-import { execFileSync, spawnSync } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { computeBuildId } from "../src/buildId.ts"
-import { findInstalledSrc, hasComments, isLocalSpec, majorVersion, modelKey, normalizeEntries, PACKAGE_NAME, parseConfig } from "./lib.ts"
+import { findInstalledSrc, hasComments, isLocalSpec, modelKey, normalizeEntries, PACKAGE_NAME, parseConfig } from "./lib.ts"
+import { resolveBin } from "./bin.ts"
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -18,30 +19,7 @@ function arg(name: string): string | undefined {
 }
 const flag = (name: string) => process.argv.includes(`--${name}`)
 
-function versionOf(candidate: string): number | undefined {
-  const result = spawnSync(candidate, ["--version"], { encoding: "utf8" })
-  return result.status === 0 ? majorVersion(`${result.stdout}${result.stderr}`) : undefined
-}
-
-function resolveBin(): string {
-  const explicit = arg("bin") ?? process.env.OPENCODE_BIN
-  if (explicit) {
-    const major = versionOf(explicit)
-    if (major === undefined) throw new Error(`cannot run ${explicit} --version`)
-    if (major < 2) throw new Error(`${explicit} is OpenCode ${major}.x; this plugin needs OpenCode 2 or newer`)
-    return explicit
-  }
-  const candidates = ["opencode", join(homedir(), ".opencode", "bin", "opencode"), "/opt/OpenCode/resources/opencode-cli", "/Applications/OpenCode.app/Contents/Resources/opencode-cli"]
-  const seen = candidates.map((candidate) => ({ candidate, major: versionOf(candidate) })).filter((entry) => entry.major !== undefined)
-  const found = seen.find((entry) => (entry.major as number) >= 2)
-  if (!found) {
-    const older = seen.map((entry) => `${entry.candidate} (version ${entry.major}.x)`).join(", ")
-    throw new Error(`could not find an OpenCode 2 binary${older ? `; found only: ${older}` : ""}. Pass --bin <path> or set OPENCODE_BIN.`)
-  }
-  console.log(`using ${found.candidate}`)
-  return found.candidate
-}
-const bin = resolveBin()
+const bin = resolveBin(arg("bin"))
 const directory = resolve(arg("directory") ?? process.cwd())
 const configHome = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode")
 const cacheHome = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "opencode")
