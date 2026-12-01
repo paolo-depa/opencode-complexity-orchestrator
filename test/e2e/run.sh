@@ -5,8 +5,9 @@
 # Set OPENCODE_BIN to use a specific binary; it must be OpenCode 2 or newer.
 # The test also exercises the orchestrator's remote git limits using a local bare
 # repository as "origin" (plain file paths only, so no network access is needed).
-# Step 4 runs /metrics (bare, session, job 1 and a bad "job x") on the first session:
-# about four orchestrator turns.
+# Step 4 runs /metrics (bare, session, job 1 and a bad "job x") on the first session through
+# the server's command API, because `opencode run` does not execute plugin commands in this
+# build. Each call costs one orchestrator turn: about four orchestrator turns in total.
 # Before spending tokens it checks that the running server loads THIS checkout by
 # comparing the orchestrator's [build ...] id with the files on disk; if they differ it
 # suggests `node scripts/reinstall.ts` so the global plugin entry points at this checkout.
@@ -27,16 +28,192 @@ version_of() {
   major_of "$out"
 }
 
-# Runs one /metrics call in the given session and writes the cleaned output to the log file.
-# The argument is the text after "/metrics" ("" for the bare report). Builds that support --command
-# run the command directly; otherwise the leading "/" in the text is run as a command.
+# Reads message JSON on stdin and prints the newest time.created over all items (0 when none).
+metrics_newest_time() {
+  python3 -c '
+import json, sys
+try:
+    obj = json.load(sys.stdin)
+except Exception:
+    obj = None
+data = obj.get("data", obj) if isinstance(obj, dict) else obj
+if not isinstance(data, list):
+    data = []
+best = 0
+for item in data:
+    if not isinstance(item, dict):
+        continue
+    time = item.get("time")
+    created = time.get("created") if isinstance(time, dict) else None
+    if isinstance(created, (int, float)) and created > best:
+        best = created
+print(int(best))
+'
+}
+
+# Reads message JSON on stdin and prints "done" once a turn newer than the recorded time has
+# finished: a synthetic newer than it and an idle message newer than that synthetic. Else "wait".
+metrics_turn_state() {
+  python3 -c '
+import json, sys
+recorded = int(sys.argv[1])
+try:
+    obj = json.load(sys.stdin)
+except Exception:
+    obj = None
+data = obj.get("data", obj) if isinstance(obj, dict) else obj
+if not isinstance(data, list):
+    data = []
+
+def created(item):
+    time = item.get("time") if isinstance(item, dict) else None
+    value = time.get("created") if isinstance(time, dict) else None
+    return value if isinstance(value, (int, float)) else -1
+
+synthetics = [item for item in data if isinstance(item, dict) and item.get("type") == "synthetic" and created(item) > recorded]
+if synthetics:
+    newest = max(synthetics, key=created)
+    if any(isinstance(item, dict) and item.get("type") == "idle" and created(item) > created(newest) for item in data):
+        print("done")
+        raise SystemExit
+print("wait")
+' "$1"
+}
+
+# Reads message JSON on stdin and prints the log body: the newest synthetic after the recorded
+# time, then the text parts of the assistant messages after it, separated by section markers.
+metrics_extract() {
+  python3 -c '
+import json, sys
+recorded = int(sys.argv[1])
+try:
+    obj = json.load(sys.stdin)
+except Exception:
+    obj = None
+data = obj.get("data", obj) if isinstance(obj, dict) else obj
+if not isinstance(data, list):
+    data = []
+
+def created(item):
+    time = item.get("time") if isinstance(item, dict) else None
+    value = time.get("created") if isinstance(time, dict) else None
+    return value if isinstance(value, (int, float)) else -1
+
+def text_of(item):
+    if not isinstance(item, dict):
+        return ""
+    chunks = []
+    content = item.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                chunks.append(part["text"])
+    if not chunks and isinstance(item.get("text"), str):
+        chunks.append(item["text"])
+    if not chunks:
+        parts = item.get("parts")
+        if isinstance(parts, list):
+            for part in parts:
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                    chunks.append(part["text"])
+    return "\n".join(chunks)
+
+synthetics = [item for item in data if isinstance(item, dict) and item.get("type") == "synthetic" and created(item) > recorded]
+synthetic = max(synthetics, key=created) if synthetics else None
+synthetic_time = created(synthetic) if synthetic is not None else -1
+assistants = [item for item in data if isinstance(item, dict) and item.get("type") == "assistant" and created(item) > synthetic_time]
+assistant_text = "\n".join(text for text in (text_of(item) for item in assistants) if text)
+print("--- synthetic ---")
+print(text_of(synthetic) if synthetic is not None else "")
+print("--- assistant ---")
+print(assistant_text)
+' "$1"
+}
+
+# Reads message JSON on stdin and prints the newest eight messages as "type: text".
+metrics_timeout_listing() {
+  python3 -c '
+import json, sys
+try:
+    obj = json.load(sys.stdin)
+except Exception:
+    obj = None
+data = obj.get("data", obj) if isinstance(obj, dict) else obj
+if not isinstance(data, list):
+    data = []
+
+def created(item):
+    time = item.get("time") if isinstance(item, dict) else None
+    value = time.get("created") if isinstance(time, dict) else None
+    return value if isinstance(value, (int, float)) else -1
+
+def text_of(item):
+    if not isinstance(item, dict):
+        return ""
+    chunks = []
+    content = item.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                chunks.append(part["text"])
+    if not chunks and isinstance(item.get("text"), str):
+        chunks.append(item["text"])
+    if not chunks:
+        parts = item.get("parts")
+        if isinstance(parts, list):
+            for part in parts:
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                    chunks.append(part["text"])
+    return "\n".join(chunks)
+
+for item in sorted(data, key=created)[-8:]:
+    label = item.get("type") if isinstance(item, dict) and isinstance(item.get("type"), str) else "?"
+    text = " ".join(text_of(item).split())
+    print(f"{label}: {text[:80]}")
+'
+}
+
+# Prints the lines of a metrics log after the "--- assistant ---" marker.
+metrics_assistant() {
+  awk 'seen { print } $0 == "--- assistant ---" { seen = 1 }' "$1"
+}
+
+# Prints the lines of a metrics log between the "--- synthetic ---" and "--- assistant ---" markers.
+metrics_synthetic() {
+  awk '/^--- assistant ---$/ { exit } seen { print } $0 == "--- synthetic ---" { seen = 1 }' "$1"
+}
+
+# Runs one /metrics call in the given session and writes the plugin's own report and the
+# orchestrator's relay to the log file. The argument is the text after "/metrics" ("" for the
+# bare report). The call goes through the server's command API because `opencode run` does not
+# execute plugin commands in this build; the command returns before the turn finishes.
 metrics_run() {
   local sid=$1 arg=$2 log=$3
-  if $BIN run --help 2>&1 | grep -q -- '--command'; then
-    $BIN run --session "$sid" --agent complexity-orchestrator --command metrics "$arg" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$log"
-  else
-    $BIN run --session "$sid" --agent complexity-orchestrator "/metrics${arg:+ $arg}" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$log"
+  local body encoded before state json waited post_out
+  body=$(python3 -c 'import json, sys; print(json.dumps({"name": "metrics", "text": sys.argv[1]}))' "$arg")
+  encoded=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$WORK")
+  before=$($BIN api get "/api/session/$sid/message" 2>/dev/null | metrics_newest_time)
+  if ! post_out=$($BIN api post "/api/session/$sid/command?location%5Bdirectory%5D=$encoded" --data "$body" 2>&1); then
+    printf '%s\n' "$post_out" > "$log"
+    return 1
   fi
+  waited=0
+  state=wait
+  while [ "$waited" -lt 180 ]; do
+    json=$($BIN api get "/api/session/$sid/message" 2>/dev/null)
+    state=$(printf '%s\n' "$json" | metrics_turn_state "$before")
+    [ "$state" = "done" ] && break
+    sleep 3
+    waited=$((waited + 3))
+  done
+  if [ "$state" != "done" ]; then
+    {
+      echo "TIMEOUT waiting for the metrics turn"
+      printf '%s\n' "$json" | metrics_timeout_listing
+    } > "$log"
+    return 1
+  fi
+  printf '%s\n' "$json" | metrics_extract "$before" > "$log"
 }
 
 main() {
@@ -176,7 +353,23 @@ $BIN run --agent complexity-orchestrator --title "$TITLE" --archived "$PROMPT" 2
   grep -q 'DONE' "$LOG2" && ok "report says DONE" || fail "no DONE in the report"
   grep -q 'project is only used' README.md && ok "typo fixed" || fail "README not fixed"
   grep -q 'def unique_words' wc.py && ok "unique_words written" || fail "unique_words missing"
-  python3 -B -c "import test_wc; test_wc.test_basic(); test_wc.test_unique_words()" 2>/dev/null && ok "tests run and pass" || fail "tests do not pass"
+  # runs every test_* function and Test* method; needs one test besides test_basic; checks unique_words directly
+  python3 -B -c '
+import inspect, sys
+import wc, test_wc
+tests = []
+for name, obj in vars(test_wc).items():
+    if name.startswith("test_") and inspect.isfunction(obj):
+        tests.append((name, obj))
+    elif name.startswith("Test") and inspect.isclass(obj):
+        inst = obj()
+        tests += [(name + "." + m, getattr(inst, m)) for m in dir(inst) if m.startswith("test_")]
+if not any(n != "test_basic" for n, _ in tests):
+    sys.exit("no new test found")
+for _, fn in tests:
+    fn()
+assert wc.unique_words("A a b") == 2, "unique_words must lowercase"
+' 2>/dev/null && ok "tests run and pass" || fail "tests do not pass"
   [ -s DECISION.md ] && ok "DECISION.md written" || fail "DECISION.md missing"
   find . -name '__pycache__' -not -path './.git/*' | grep -q . && fail "__pycache__ left behind" || ok "no __pycache__ left behind"
   EXPECTED=$'DECISION.md\nREADME.md\ntest_wc.py\nwc.py'
@@ -224,29 +417,34 @@ Run these commands in the working directory and show the output of each, in orde
   echo "== step 4: /metrics relays the report and its scopes"
   metrics_run "$SID" "" "$WORK/../$TITLE.step4.log"
   LOG4="$WORK/../$TITLE.step4.log"
-  grep -Fq '| tier | n | esc | fail | busy | in | cache | out | in/n | out/n | $ |' "$LOG4" && ok "step 4: report has the table header" || fail "step 4: table header not found"
+  metrics_assistant "$LOG4" | grep -Fq '| tier | n | esc | fail | busy | in | cache | out | in/n | out/n | $ |' && ok "step 4: report has the table header" || fail "step 4: table header not found"
+  metrics_synthetic "$LOG4" | grep -Fq '| tier | n | esc | fail | busy | in | cache | out | in/n | out/n | $ |' && ok "step 4: the plugin's own report has the table header" || fail "step 4: the plugin's own report has no table header"
   MISSING=""
   for cell in '| low |' '| medium |' '| high |' '| orch |' '| **total** |'; do
-    grep -Fq "$cell" "$LOG4" || MISSING="$MISSING $cell"
+    metrics_assistant "$LOG4" | grep -Fq "$cell" || MISSING="$MISSING $cell"
   done
   [ -z "$MISSING" ] && ok "step 4: report has the four tier rows and the total row" || fail "step 4: missing rows:$MISSING"
-  grep -Fq '**Legend**' "$LOG4" && ok "step 4: report has the legend" || fail "step 4: no **Legend** line"
-  if grep -Eq '\*\*job .*closed' "$LOG4"; then
+  metrics_assistant "$LOG4" | grep -Fq '**Legend**' && ok "step 4: report has the legend" || fail "step 4: no **Legend** line"
+  if metrics_assistant "$LOG4" | grep -Eq '\*\*job .*closed'; then
     ok "step 4: the job is marked closed"
   else
     fail "step 4: the job is not marked closed"
   fi
-  if grep -Eq '\*\*job .*open' "$LOG4"; then
+  if metrics_assistant "$LOG4" | grep -Eq '\*\*job .*open'; then
     fail "job still open: the orchestrator did not call complexity_job end"
   fi
-  grep -Fq '**job 1**' "$LOG4" && ok "step 4: the report is job 1" || fail "step 4: no **job 1** line"
-  TOTAL_N=$(sed -n 's/.*| \*\*total\*\* | *\([0-9][0-9]*\) *|.*/\1/p' "$LOG4" | head -n 1)
+  metrics_assistant "$LOG4" | grep -Fq '**job 1**' && ok "step 4: the report is job 1" || fail "step 4: no **job 1** line"
+  TOTAL_N=$(metrics_assistant "$LOG4" | sed -n 's/.*| \*\*total\*\* | *\([0-9][0-9]*\) *|.*/\1/p' | head -n 1)
   if [ -n "$TOTAL_N" ] && [ "$TOTAL_N" -ge 3 ]; then
     ok "step 4: total n = $TOTAL_N (>= 3)"
   else
     fail "step 4: total n missing or below 3 (got '${TOTAL_N:-none}')"
   fi
-  grep -Fq '[complexity-orchestrator metrics]' "$LOG4" && fail "step 4: the metrics marker leaked into the output" || ok "step 4: the marker was not relayed"
+  if metrics_assistant "$LOG4" | grep -Fq '[complexity-orchestrator metrics]'; then
+    fail "step 4: the metrics marker leaked into the output"
+  else
+    ok "step 4: the marker was not relayed"
+  fi
   if grep -E 'complexity_job' "$LOG1" "$LOG2" | grep -Eq 'permission requested|auto-rejecting'; then
     fail "step 4: the complexity_job tool was refused in step 1 or 2"
   else
@@ -274,17 +472,24 @@ print(sum(1 for s in data if isinstance(s, dict) and isinstance(s.get('agent'), 
   echo "note: this step also checks that the orchestrator relays the report verbatim; a model may paraphrase"
 
   echo "== step 4 scopes: /metrics session, /metrics job 1 and a bad /metrics job x"
-  echo "note: each call is one orchestrator turn; this step costs about four orchestrator turns"
+  echo "note: each call uses the server's command API (one orchestrator turn each); this step costs about four orchestrator turns"
   metrics_run "$SID" "session" "$WORK/../$TITLE.step4.session.log"
   LOG4S="$WORK/../$TITLE.step4.session.log"
-  grep -Fq '**session ' "$LOG4S" && ok "step 4: /metrics session has a session header" || fail "step 4: /metrics session: no **session header"
-  grep -Fq 'Jobs:' "$LOG4S" && ok "step 4: /metrics session lists the jobs" || fail "step 4: /metrics session: no Jobs: line"
+  metrics_assistant "$LOG4S" | grep -Fq '**session ' && ok "step 4: /metrics session has a session header" || fail "step 4: /metrics session: no **session header"
+  metrics_assistant "$LOG4S" | grep -Fq 'Jobs:' && ok "step 4: /metrics session lists the jobs" || fail "step 4: /metrics session: no Jobs: line"
+  if metrics_synthetic "$LOG4S" | grep -Fq '**session ' && metrics_synthetic "$LOG4S" | grep -Fq 'Jobs:'; then
+    ok "step 4: the plugin's own /metrics session report has the session header and jobs"
+  else
+    fail "step 4: the plugin's own /metrics session report is missing the session header or jobs"
+  fi
   metrics_run "$SID" "job 1" "$WORK/../$TITLE.step4.job1.log"
   LOG4J1="$WORK/../$TITLE.step4.job1.log"
-  grep -Fq '**job 1**' "$LOG4J1" && ok "step 4: /metrics job 1 shows job 1" || fail "step 4: /metrics job 1: no **job 1** line"
+  metrics_assistant "$LOG4J1" | grep -Fq '**job 1**' && ok "step 4: /metrics job 1 shows job 1" || fail "step 4: /metrics job 1: no **job 1** line"
+  metrics_synthetic "$LOG4J1" | grep -Fq '**job 1**' && ok "step 4: the plugin's own /metrics job 1 report shows job 1" || fail "step 4: the plugin's own /metrics job 1 report has no **job 1** line"
   metrics_run "$SID" "job x" "$WORK/../$TITLE.step4.jobx.log"
   LOG4JX="$WORK/../$TITLE.step4.jobx.log"
-  grep -Fq 'Usage: /metrics' "$LOG4JX" && ok "step 4: /metrics job x shows the usage line" || fail "step 4: /metrics job x: no Usage: /metrics line"
+  metrics_assistant "$LOG4JX" | grep -Fq 'Usage: /metrics' && ok "step 4: /metrics job x shows the usage line" || fail "step 4: /metrics job x: no Usage: /metrics line"
+  metrics_synthetic "$LOG4JX" | grep -Fq 'Usage: /metrics' && ok "step 4: the plugin's own /metrics job x report shows the usage line" || fail "step 4: the plugin's own /metrics job x report has no Usage: /metrics line"
 
   echo
   if [ "$FAILS" != 0 ]; then echo "== step 1 output"; head -60 "$LOG1"; echo "== step 2 output"; head -60 "$LOG2"; echo "== step 3 output"; head -60 "$LOG3"; head -60 "$LOG3GO"; echo "== step 4 output"; head -60 "$LOG4"; head -60 "$LOG4S"; head -60 "$LOG4J1"; head -60 "$LOG4JX"; fi
