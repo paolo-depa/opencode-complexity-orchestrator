@@ -135,6 +135,14 @@ npm test            # unit tests, no OpenCode or network needed
 npm run typecheck
 ```
 
+A live check asks the running OpenCode server how it resolves permissions for the plugin's
+agents. It makes no model calls. It only runs when the server is running this checkout
+(`node scripts/reinstall.ts` points your global plugin entry at it):
+
+```sh
+node test/e2e/permissions.ts
+```
+
 A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results and the cleanup.
 
 ```sh

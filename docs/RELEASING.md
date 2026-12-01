@@ -50,15 +50,19 @@ Do these in order.
    tag, and add/repoint `[X.Y.Z]` to the new `releases/tag/vX.Y.Z` URL).
 2. **package.json.** Set `"version"` to `X.Y.Z`.
 3. **Local checks.** Run `npm test` and `npm run typecheck`.
-4. **Manual end-to-end test.** Run the manual test described in the README. It spends tokens, so
-   it is a human gate: do not tag until it passes.
-5. **Commit and push main.**
-6. **Tag.** `git tag vX.Y.Z` then `git push origin vX.Y.Z`.
-7. **Watch the Release workflow** on the repository's Actions tab.
-8. **Check the GitHub Release** has the `.tgz` tarball, `SHA256SUMS`, and the `Build ID` in the
+4. **Live permission check.** Run `node test/e2e/permissions.ts`. It makes no model calls, so it
+   is free. It exits with code 2 unless the server is running this checkout, so run
+   `node scripts/reinstall.ts` first (it points the global plugin entry at the checkout).
+5. **Manual end-to-end test.** Run the manual test described in the README. It spends tokens, so
+   it is a human gate: do not tag until it passes. The end-to-end test also checks that the
+   running build matches this checkout and stops before spending tokens if it does not.
+6. **Commit and push main.**
+7. **Tag.** `git tag vX.Y.Z` then `git push origin vX.Y.Z`.
+8. **Watch the Release workflow** on the repository's Actions tab.
+9. **Check the GitHub Release** has the `.tgz` tarball, `SHA256SUMS`, and the `Build ID` in the
    notes.
-9. **Confirm the Build ID matches** what `node scripts/reinstall.ts` reports after installing
-   that release.
+10. **Confirm the Build ID matches** what `node scripts/reinstall.ts` reports after installing
+    that release.
 
 ### If a release is bad
 
