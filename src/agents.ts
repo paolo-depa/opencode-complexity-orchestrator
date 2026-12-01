@@ -26,7 +26,7 @@ export function buildAgents(config: Config, buildId: string): AgentSpec[] {
     mode: "primary",
     model: config.orchestratorModel,
     system: orchestratorPrompt(config),
-    permissions: orchestratorPermissions(),
+    permissions: orchestratorPermissions(config.orchestratorRemote),
   }
   return [orchestrator, ...tiers]
 }

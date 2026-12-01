@@ -1,4 +1,5 @@
-import type { Complexity, Remote } from "./config.ts"
+import type { Complexity, OrchestratorRemote, Remote } from "./config.ts"
+import { credentialReadRules, credentialShellRules, orchestratorShellRules } from "./remote.ts"
 
 export interface Rule {
   action: string
@@ -72,19 +73,26 @@ export function tierPermissions(remote: Remote): Rule[] {
     { action: "webfetch", resource: "*", effect: remote },
     { action: "websearch", resource: "*", effect: remote },
     { action: "subagent", resource: "*", effect: "deny" },
+    ...credentialShellRules(),
+    ...credentialReadRules(),
   ]
 }
 
-export function orchestratorPermissions(): Rule[] {
-  return [
+export function orchestratorPermissions(remote: OrchestratorRemote | false): Rule[] {
+  const rules: Rule[] = [
     ...BASE_POLICY,
     { action: "edit", resource: "*", effect: "deny" },
-    { action: "shell", resource: "*", effect: "deny" },
+    // With the remote allowance enabled orchestratorShellRules() starts with its own `shell * deny`.
+    ...(remote === false ? [{ action: "shell", resource: "*", effect: "deny" } as Rule] : []),
     { action: "webfetch", resource: "*", effect: "deny" },
     { action: "websearch", resource: "*", effect: "deny" },
+    // The broad deny must come before the specific tier allows so they win (last match wins).
     { action: "subagent", resource: "*", effect: "deny" },
     ...(["low", "medium", "high"] as Complexity[]).map((complexity): Rule => ({ action: "subagent", resource: AGENT_IDS[complexity], effect: "allow" })),
   ]
+  if (remote !== false) rules.push(...orchestratorShellRules(remote))
+  rules.push(...credentialReadRules())
+  return rules
 }
 
 export function setupNeededPermissions(): Rule[] {
