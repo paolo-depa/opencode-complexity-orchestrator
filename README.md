@@ -23,13 +23,13 @@ you ──► orchestrator ──► plan (you approve) ──► complexity-low
 
 ## Install
 
-Add the plugin and your model bindings to the `plugins` array of your global `opencode.jsonc` (`~/.config/opencode/opencode.jsonc`):
+The plugin is a single entry in the `plugins` array of your global `opencode.jsonc` (`~/.config/opencode/opencode.jsonc`). Your model bindings go in that same entry's `options`. `opencode plugin add` adds the entry for you but does not create the bindings, so add the `options` yourself:
 
 ```jsonc
 {
   "plugins": [
     {
-      "package": "github:paolo-depa/opencode-complexity-orchestrator",
+      "package": "opencode-complexity-orchestrator@latest",
       "options": {
         "models": {
           "low": "provider/small-model",
@@ -41,6 +41,18 @@ Add the plugin and your model bindings to the `plugins` array of your global `op
   ]
 }
 ```
+
+Pick the value of `package` from the table. Every row uses the same entry and the same `options`.
+
+| Way to install | `package` value | Pinned or self-updating |
+| --- | --- | --- |
+| npm, following the latest release | `opencode-complexity-orchestrator@latest` | self-updating |
+| npm, pinned | `opencode-complexity-orchestrator@0.1.0` | pinned |
+| Git tag | `github:paolo-depa/opencode-complexity-orchestrator#v0.1.0` | pinned |
+| Git repository, no ref | `github:paolo-depa/opencode-complexity-orchestrator` | pinned to the version it first installed |
+| A local checkout | `/path/to/opencode-complexity-orchestrator` | loaded in place from disk |
+
+According to [OpenCode's plugin docs](https://opencode.ai/docs), a plugin named with `@latest`, a version range or a Git branch updates itself (checked at startup and every 24 hours), while a bare Git repository, an exact version or a commit hash stays pinned. The npm options work once the first release is published (see [CHANGELOG.md](CHANGELOG.md) and the repository's releases).
 
 Model ids use OpenCode's own form, `provider/model` with an optional `#variant`. Open `/models` in OpenCode to see the valid ids. The configuration is reloaded when you save the file.
 
@@ -109,6 +121,14 @@ CX_LOW=provider/small CX_MEDIUM=provider/mid CX_HIGH=provider/strong test/e2e/ru
 ```
 
 Design notes are in [GLOSSARY.md](GLOSSARY.md) and [docs/adr](docs/adr).
+
+## Project
+
+- [SECURITY.md](SECURITY.md) - supported versions and how to report a vulnerability privately.
+- [docs/RELEASING.md](docs/RELEASING.md) - how a release works and how to cut one.
+- [CHANGELOG.md](CHANGELOG.md) - release notes.
+- [GLOSSARY.md](GLOSSARY.md) - domain terms.
+- [docs/adr](docs/adr) - architecture decision records.
 
 ## License
 
