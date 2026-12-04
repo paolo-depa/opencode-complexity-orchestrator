@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+## [0.1.1-rc.2] - 2026-12-04
+
 ### Added
 - Optional `backoff` plugin option: a per-tier retry ladder (`short`, `standard` or `long`) for rate-limit and quota failures on the worker tiers, applied through OpenCode's session `retry` hook. A missing tier is `standard`; every other error keeps OpenCode's own retry behaviour.
 - **Quota stop** handling: a worker dispatch that ends with a rate-limit or quota error after the backoff ladder ran out (or a provider wait longer than the level's last step) is a Quota stop, recognised from the error wording (rate limit, quota, `429`, too many requests, exhausted, insufficient, limit reached); it is not an escalation and not `BLOCKED`. The remaining tasks of the same model (same provider and model id, ignoring variant) are then dispatched one at a time.
@@ -111,7 +113,8 @@ The first release on npm, published with provenance through trusted publishing (
 - Unit tests and a manual end-to-end test.
 - No runtime dependencies.
 
-[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.1-rc.1...HEAD
+[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.1-rc.2...HEAD
+[0.1.1-rc.2]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1-rc.2
 [0.1.1-rc.1]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1-rc.1
 [0.1.0-rc.3]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0-rc.3
 [0.1.0-rc.2]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0-rc.2
