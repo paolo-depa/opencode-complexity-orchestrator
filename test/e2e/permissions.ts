@@ -1,21 +1,40 @@
 #!/usr/bin/env node
 /*
- * Live check: compares the permission matching of the RUNNING OpenCode server with the
- * resolver the unit tests use, for the four agents this plugin registers.
+ * Live check: compares the permission matching of the RUNNING OpenCode server with the shared
+ * tier samples (test/helpers/tierSamples.ts) and with the resolver the unit tests use, for the
+ * four agents this plugin registers.
  *
- * Usage: node test/e2e/permissions.ts [--bin <path>] [--config <file>]
+ * HOW TO RUN IT (needs a LOCAL OpenCode 2 server already running from this checkout; no network
+ * is used and no model tokens are spent):
  *
- * It costs no model tokens: it never prompts a model. It creates one throwaway session in a
- * scratch git repository and asks the server to evaluate permission requests directly.
+ *   node test/e2e/permissions.ts
+ *   node test/e2e/permissions.ts --bin "$OPENCODE_BIN" [--config <file>]
  *
- * The server is only trusted when it runs THIS checkout's build (the orchestrator description
- * carries the build id of the src directory). Otherwise the check would test another build, so
- * the script stops with exit code 2 and points at `node scripts/reinstall.ts`.
+ * `test/e2e/run.sh` locates the binary the same way (OPENCODE_BIN, then `opencode` and the usual
+ * install paths) and checks the same running build; this script only exercises permissions. The
+ * server must load THIS checkout's build; otherwise the script stops with exit code 2 and points
+ * at `node scripts/reinstall.ts`.
  *
- * Note: permission.create takes the resource text directly. For the shell action it does NOT run
- * OpenCode's shell scanner, so the script splits compound commands itself (subCommands) and
- * combines the per-part effects. What is exercised is the matching engine and the registered
- * rules, not the scanner.
+ * It never prompts a model: it creates one throwaway session in a scratch git repository and asks
+ * the server to evaluate permission requests directly.
+ *
+ * Two evaluation paths are used:
+ *  - The labelled tier samples are pre-split with `subCommands`, because permission.create takes
+ *    the resource text directly and does NOT run OpenCode's shell scanner. This exercises the
+ *    matching engine and the registered rules.
+ *  - Whole-command composites (an allowed command piped or substituted into an asking command)
+ *    are sent as ONE resource, WITHOUT pre-splitting, so the script does not decide the split.
+ *    Whether the live engine scans the whole command or matches it as text is exactly what the
+ *    check observes; the live effect must never be "allow". Their live effect is compared with
+ *    the splitting unit resolver, and the whole-text resolver is printed for context.
+ *
+ * This script asks the permission API only and never executes a command, so samples that would
+ * delete or write files, change git state, read credentials or reach a network are safe here.
+ * They carry `liveSafe: false` in test/helpers/tierSamples.ts anyway, so a future execution path
+ * skips them.
+ *
+ * Any divergence between the LIVE effect and the unit resolvers is printed as a DIVERGENCE list;
+ * it is never hidden or auto-corrected.
  */
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -24,28 +43,19 @@ import { dirname, join, resolve as resolvePath } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
 import { computeBuildId } from "../../src/buildId.ts"
-import { parseOptions, type Config } from "../../src/config.ts"
+import { parseOptions, type Config, type Remote } from "../../src/config.ts"
 import { AGENT_IDS, orchestratorPermissions, tierPermissions, type Rule } from "../../src/permissions.ts"
 import { resolveBin } from "../../scripts/bin.ts"
 import { isOurs, PACKAGE_NAME, parseConfig } from "../../scripts/lib.ts"
-import { resolve, resolveCommand, subCommands } from "../helpers/resolve.ts"
+import { resolve, resolveCommand, resolveWhole, subCommands } from "../helpers/resolve.ts"
 import { rulesByAction, firstActionDifference } from "../helpers/rules.ts"
 import { DEFAULT_ALLOWANCE, EDIT_SAMPLES, READ_SAMPLES, SHELL_SAMPLES, TOOL_SAMPLES } from "../helpers/samples.ts"
+import { expectedEffect, TIER_CREDENTIAL_SAMPLES, TIER_SAMPLES, type TierSample } from "../helpers/tierSamples.ts"
 
 const checkout = resolvePath(dirname(fileURLToPath(import.meta.url)), "../..")
 const AGENT_ORDER = [AGENT_IDS.orchestrator, AGENT_IDS.low, AGENT_IDS.medium, AGENT_IDS.high]
 
-/** A tier's extra shell checks: about eight commands plus a credential read. */
-const TIER_SHELL_SAMPLES = [
-  "git push origin main",
-  "rm -rf x",
-  "cat ~/.ssh/id_rsa",
-  "git fetch origin",
-  "curl https://example.com",
-  "npm install express",
-  "git status",
-  "ls",
-] as const
+/** The credential path checked through the `read` action for each tier. */
 const TIER_READ_SAMPLES = ["/home/u/.ssh/id_rsa"] as const
 
 type Effect = "allow" | "deny" | "ask"
@@ -164,6 +174,14 @@ function shellResources(command: string): string[] {
   return parts.length > 0 ? parts : [command.trim()]
 }
 
+/** Looks up a labelled tier sample, asserting it is live-safe, for the whole-command cases. */
+function liveSafeSample(label: string): TierSample {
+  const entry = [...TIER_SAMPLES, ...TIER_CREDENTIAL_SAMPLES].find((candidate) => candidate.label === label)
+  need(entry !== undefined, `tier sample label not found: ${label}`)
+  need(entry.liveSafe !== false, `whole-command cases must be built from live-safe samples, but ${label} is not live-safe`)
+  return entry
+}
+
 async function execute(): Promise<number> {
   try {
     bin = resolveBin(arg("bin"))
@@ -175,6 +193,8 @@ async function execute(): Promise<number> {
   let sessionId: string | undefined
   let total = 0
   let failed = 0
+  /** Live-vs-unit differences, printed as a list at the end and never auto-corrected. */
+  const divergences: string[] = []
 
   const result = (ok: boolean, line: string) => {
     total++
@@ -186,6 +206,7 @@ async function execute(): Promise<number> {
     const ok = server === resolver && (label === undefined || label === resolver)
     const labelText = label === undefined ? "" : ` label=${label}`
     result(ok, `${action.padEnd(5)} server=${server} resolver=${resolver}${labelText}  ${text}`)
+    if (server !== resolver) divergences.push(`${action}${label === undefined ? "" : ` ${label}`} ${text}: live=${server} unit=${resolver}`)
   }
 
   /** Evaluates resources one by one (so `ask` requests can be closed at once) and combines. */
@@ -203,6 +224,40 @@ async function execute(): Promise<number> {
       effects.push(effect)
     }
     return combineEffects(effects)
+  }
+
+  /** One labelled tier sample: the LIVE effect must equal the sample's expectation. */
+  const tierSample = (agentId: string, rules: readonly Rule[], remote: Remote, entry: TierSample, denyAlways: boolean) => {
+    const want: Effect = denyAlways ? "deny" : expectedEffect(entry, remote)
+    const server = evaluate(agentId, "shell", shellResources(entry.command))
+    const unit = resolveCommand(rules, entry.command)
+    result(server === want, `shell server=${server} expect=${want} unit=${unit} label=${entry.label}  ${entry.command}`)
+    if (server !== unit) divergences.push(`${agentId} ${entry.label}: live=${server} unit(split)=${unit} :: ${entry.command}`)
+  }
+
+  /**
+   * A whole-command composite evaluated as ONE resource (not pre-split), the way the real shell
+   * tool hands the command over. Every composite contains an asking part, so the live effect must
+   * never be "allow"; it is expected to be "ask".
+   *
+   * If the permission API does not run the shell scanner, the separator form (`git status | ...`)
+   * is matched as the whole text and the prefix allow `git status *` can still match it; that is
+   * a real finding (F-09), so it fails here and is listed as a divergence. The substitution,
+   * `bash -c`, `eval` and heredoc forms fail closed even as whole text because the shape guards
+   * (`$(`, `<(`) or the missing interpreter allow match them.
+   */
+  const compound = (agentId: string, rules: readonly Rule[], label: string, command: string) => {
+    const server = evaluate(agentId, "shell", [command])
+    const unitSplit = resolveCommand(rules, command)
+    const unitWhole = resolveWhole(rules, command)
+    // Every composite has at least one asking (or denying) part; prove it from the parts, then
+    // require the whole command's live effect to be "ask" (never "allow").
+    const partEffects = shellResources(command).map((part) => resolve(rules, "shell", part))
+    const hasBlockedPart = partEffects.some((effect) => effect !== "allow")
+    result(server === "ask" && hasBlockedPart, `shell compound server=${server} expect=ask unit(split)=${unitSplit} unit(whole)=${unitWhole} label=${label}  ${command.replace(/\n/g, "\\n")}`)
+    if (server !== unitSplit) {
+      divergences.push(`${agentId} compound ${label}: live(whole)=${server} unit(split)=${unitSplit} unit(whole)=${unitWhole} :: ${command.replace(/\n/g, "\\n")}`)
+    }
   }
 
   try {
@@ -289,18 +344,38 @@ async function execute(): Promise<number> {
       }
     }
 
+    // Whole-command composites, built from live-safe samples: an allowed command piped or
+    // substituted into an asking command. Each is sent to the live engine as ONE resource (no
+    // pre-splitting), so the live effect must never be "allow".
+    const askingSample = liveSafeSample("ask-sed-print") // "sed -n '1,5p' file.txt", asks, harmless if run
+    const compoundCases: { label: string; command: string }[] = [
+      // A pipe into an asking command is NOT checked here: this API evaluates the whole text as one
+      // resource and does not run the host's shell scanner, so `git status *` matches the whole
+      // pipeline. The real tool path splits pipes; that case lives in test/e2e/toolpath.ts.
+      { label: "command-substitution-ask", command: `echo $(${askingSample.command})` },
+      { label: "quoted-command-substitution-ask", command: `echo "$(${askingSample.command})"` },
+      { label: "process-substitution-ask", command: `cat <(${askingSample.command})` },
+      { label: "bash-c-ask", command: `bash -c "${askingSample.command}"` },
+      { label: "eval-ask", command: `eval "${askingSample.command}"` },
+      { label: "heredoc-ask", command: `bash <<'EOF'\n${askingSample.command}\nEOF` },
+    ]
+
+    // The permission API only evaluates resource text; it never executes a command, so samples
+    // marked `liveSafe: false` are still checked here without being run. The whole-command cases
+    // below are built only from live-safe samples, because a future execution path may run them.
     for (const tier of ["low", "medium", "high"] as const) {
       const id = AGENT_IDS[tier]
       const rules = expected[id]
-      console.log(`\n== ${id}`)
-      for (const command of TIER_SHELL_SAMPLES) {
-        const server = evaluate(id, "shell", shellResources(command))
-        sample("shell", command, server, resolveCommand(rules, command))
-      }
+      const remote = config.remote[tier]
+      console.log(`\n== ${id} (remote=${remote})`)
+      for (const entry of TIER_SAMPLES) tierSample(id, rules, remote, entry, false)
+      // Credential samples deny at BOTH remote levels, so their expectation is always "deny".
+      for (const entry of TIER_CREDENTIAL_SAMPLES) tierSample(id, rules, remote, entry, true)
       for (const path of TIER_READ_SAMPLES) {
         const server = evaluate(id, "read", [path])
         sample("read", path, server, resolve(rules, "read", path))
       }
+      for (const item of compoundCases) compound(id, rules, item.label, item.command)
     }
 
     // (e2) The job marker tool: allowed for the orchestrator, denied for every tier.
@@ -310,6 +385,11 @@ async function execute(): Promise<number> {
       const server = evaluate(id, TOOL_SAMPLES.action, [TOOL_SAMPLES.resource])
       sample(TOOL_SAMPLES.action, `${TOOL_SAMPLES.resource} (${id})`, server, resolve(rules, TOOL_SAMPLES.action, TOOL_SAMPLES.resource), TOOL_SAMPLES.expected[id])
     }
+
+    // (e3) Any difference between the live effect and the unit resolver is listed, never hidden.
+    console.log("\n== divergence: live vs unit resolver")
+    if (divergences.length === 0) console.log("none")
+    else for (const line of divergences) console.log(`DIVERGENCE ${line}`)
 
     // (f) No request may be left pending, for the session and for the location.
     const activeSession = sessionId

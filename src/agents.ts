@@ -18,7 +18,7 @@ export function buildAgents(config: Config, buildId: string): AgentSpec[] {
     mode: "subagent",
     model: config.models[complexity],
     system: tierPrompt(complexity, config),
-    permissions: tierPermissions(config.remote[complexity]),
+    permissions: tierPermissions(config.remote[complexity], config.allowCommands),
   }))
   const orchestrator: AgentSpec = {
     id: AGENT_IDS.orchestrator,

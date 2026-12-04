@@ -389,7 +389,15 @@ test("a report error becomes a single Metrics could not be computed line", async
 
 const DEBUG_EMPTY = "No debug records. Enable the telemetry option to collect them."
 
-const dispatchRecord: TelemetryRecord = { kind: "dispatch", at: 0, seq: 0, parentID: "p", childID: "c", tier: "low" }
+const permissionRecord: TelemetryRecord = {
+  kind: "permission",
+  at: 0,
+  seq: 0,
+  sessionID: "s",
+  action: "shell",
+  ruleClass: "shell",
+  effect: "ask",
+}
 
 /** A fake sink over fixed records that records the limits it was asked for. */
 function makeSink(records: readonly TelemetryRecord[], options: { readonly reject?: boolean } = {}) {
@@ -408,7 +416,7 @@ function makeSink(records: readonly TelemetryRecord[], options: { readonly rejec
 }
 
 test("/metrics debug renders the records supplied by the telemetry sink", async () => {
-  const { sink, calls } = makeSink([dispatchRecord])
+  const { sink, calls } = makeSink([permissionRecord])
   const h = await setup({ register: { telemetry: { sink } } })
   try {
     const command = addedCommand(h.command)
@@ -417,7 +425,7 @@ test("/metrics debug renders the records supplied by the telemetry sink", async 
     const text = h.session.recorded[0].text
     assert.ok(text.startsWith(`${METRICS_MARKER}\n`), text)
     assert.ok(text.includes("**debug log** · 1 record(s)"), text)
-    assert.ok(text.includes("00:00:00 #0 dispatch parentID=p childID=c tier=low"), text)
+    assert.ok(text.includes("00:00:00 #0 permission sessionID=s action=shell ruleClass=shell effect=ask"), text)
     assert.deepEqual(calls, [20])
   } finally {
     await h.dispose()
@@ -460,7 +468,7 @@ test("without the telemetry option /metrics debug shows the empty-state text", a
 })
 
 test("opts.debug wins over the telemetry sink", async () => {
-  const { sink, calls } = makeSink([dispatchRecord])
+  const { sink, calls } = makeSink([permissionRecord])
   const h = await setup({ register: { debug: async () => "from debug", telemetry: { sink } } })
   try {
     const command = addedCommand(h.command)

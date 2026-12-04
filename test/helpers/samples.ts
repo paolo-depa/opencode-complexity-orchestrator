@@ -19,6 +19,14 @@ export const ALLOW: readonly string[] = [
   "git fetch origin",
   "git fetch --all --prune", // --prune on fetch only deletes local remote-tracking refs: allowed
   "git ls-remote origin",
+  "git fetch",
+  "git fetch origin main",
+  "git fetch --prune origin",
+  "git fetch --tags origin",
+  "git ls-remote --heads origin",
+  "git ls-remote origin refs/heads/main",
+  "git fetch origin feature/x", // a slash is not a backslash: the host normalizes `\` to `/`, a slash guard would ask here
+  "git ls-remote --heads origin refs/heads/feature/x",
   "gh pr list",
   "gh pr view 3 --json title",
   "gh pr checks 3",
@@ -48,12 +56,13 @@ export const ASK: readonly string[] = [
   "git push --tags",
   "git push --follow-tags origin main", // not a force push: asks
   "git push origin feature-fix",
+  "git push origin feature/x", // a slash in a branch name: the host cannot tell it from a backslash, so no obfuscation deny on it
+  "git push -u origin feature/x",
   "git pull --ff-only",
   "git clone https://example.com/x.git",
   "git remote add up https://example.com/x.git",
   "git remote add dev-vm https://example.com/x.git",
   "git remote set-url origin https://example.com/y.git",
-  "git remote prune origin",
   "gh pr create --title t --body b",
   "gh pr create --title 'a | b; c' --body 'x'",
   "gh pr merge 3 --squash",
@@ -67,6 +76,29 @@ export const ASK: readonly string[] = [
   "gh api repos/o/r",
   "gh api -X POST repos/o/r/issues",
   "gh api graphql -f query='query { viewer { login } }'",
+  // read class with a shape fragment (quote, tab, brace, backslash, $, newline) or a URL/path target: ask, never allow
+  'git fetch origin "--upload-pack=x"',
+  "git fetch origin 'x'",
+  "git fetch origin\t--upload-pack=x",
+  "git fetch . {--upload-pack=x,}",
+  // the host sees `--u/pload-pack=x`: a flag with a slash early in its name asks
+  "git fetch origin --u\\pload-pack=x",
+  "git fetch origin -\\c x=y",
+  "git ls-remote origin --ge\\t-url",
+  "git ls-remote origin $HOME",
+  "git ls-remote origin ${X}",
+  'git ls-remote origin ""',
+  'gh search issues "foo bar"',
+  "gh pr list --state {open,closed}",
+  "git fetch .",
+  "git fetch ../other",
+  "git fetch /tmp/repo",
+  "git fetch ~/repo",
+  "git fetch user@host",
+  "git ls-remote https://example.com/x.git",
+  "git ls-remote git@example.com:o/r.git",
+  "git ls-remote file:///tmp/r",
+  "git ls-remote /tmp/repo",
 ]
 
 /** Destructive commands: denied under the DEFAULT allowance. */
@@ -125,11 +157,35 @@ export const DESTRUCTIVE: readonly string[] = [
   "gh cs list",
 ]
 
+/** Fetch commands that can overwrite or delete local refs or history: denied under the DEFAULT allowance. */
+export const FETCH_LOCAL_DAMAGE: readonly string[] = [
+  "git fetch --prune-tags origin",
+  "git fetch --prune --prune-tags origin",
+  "git fetch --prune-t origin",
+  "git fetch -P origin",
+  "git fetch -qP origin",
+  "git fetch -pP origin",
+  "git fetch --depth=1 origin",
+  "git fetch --depth 1 origin",
+  "git fetch --dep=1 origin",
+  "git fetch --deepen=3 origin",
+  "git fetch --shallow-since=2020-01-01 origin",
+  "git fetch --shallow-exclude=x origin",
+  "git fetch --unshallow",
+  "git fetch origin refs/heads/*:refs/heads/*",
+  "git fetch --prune origin refs/heads/*:refs/heads/*",
+  "git fetch origin main:main",
+  "git fetch origin :main",
+  "git fetch origin main:refs/remotes/origin/main",
+  "git fetch https://example.com/x.git",
+]
+
 /** Option-execution commands: denied under the DEFAULT allowance. */
 export const OPTION_EXECUTION: readonly string[] = [
   "git fetch --upload-pack='sh -c x' origin",
   "git fetch --upload-pack=x origin",
   "git fetch --upl x origin",
+  "git fetch origin --upl\\oad-pack=x", // the prefix `--upl` is intact after the host turns the backslash into a slash
   "git push --receive-pack=x origin main",
   "git ls-remote --exec=x origin",
   "git pull --exec x",
@@ -141,6 +197,7 @@ export const OPTION_EXECUTION: readonly string[] = [
   "git clone -u 'sh -c x' host:r",
   "git clone --template=/tmp/hooks https://e.com/x.git",
   "git fetch 'ext::sh -c id' ",
+  "git ls-remote ext::sh",
   "git fetch ext::sh origin",
 ]
 
@@ -152,6 +209,9 @@ export const CREDENTIALS: readonly string[] = [
   "git remote show origin",
   "git remote get-url origin",
   "git ls-remote --get-url origin",
+  // `git remote prune` prints the remote URL (with embedded credentials) when it prunes: verified live
+  "git remote prune origin",
+  "git remote prune --dry-run origin",
   "git config --list",
   "git config remote.origin.url",
   "git config",
@@ -215,7 +275,7 @@ export const GH_WRITE_SAMPLES: readonly string[] = ["gh pr create --title t --bo
 export const SHELL_SAMPLES: { allow: string[]; ask: string[]; deny: string[] } = {
   allow: [...ALLOW],
   ask: [...ASK],
-  deny: [...DESTRUCTIVE, ...OPTION_EXECUTION, ...CREDENTIALS, ...NOT_ALLOWLISTED],
+  deny: [...DESTRUCTIVE, ...FETCH_LOCAL_DAMAGE, ...OPTION_EXECUTION, ...CREDENTIALS, ...NOT_ALLOWLISTED],
 }
 
 /** Read paths: allow under the orchestrator's read rules, deny when they hit the credential files. */

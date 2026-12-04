@@ -1,10 +1,12 @@
-// Compact Markdown rendering of the telemetry debug log for the chat client. Pure: the only runtime import is
+// Compact Markdown rendering of the telemetry debug log for the chat client. Pure: the only runtime imports are
 // `renderNotFound` from the metrics renderer, so an empty log shows the same empty-state text as the metrics
-// reports. Every record becomes exactly one line, tab-free and free of trailing spaces; values are flattened,
-// truncated and have backticks replaced with apostrophes so a value can never break the fenced code block.
+// reports, and `printable`, so a stored value can never carry a terminal control sequence or bidi override into
+// the chat client. Every record becomes exactly one line, tab-free and free of trailing spaces; values are
+// flattened, truncated and have backticks replaced with apostrophes so a value can never break the code block.
 
 import type { TelemetryRecord } from "./types.ts"
 import { renderNotFound } from "../metrics/render.ts"
+import { printable } from "../text.ts"
 
 /** The longest content rendered for one field value; longer values are cut. */
 const VALUE_LIMIT = 60
@@ -21,12 +23,14 @@ function utcTime(at: number): string {
 }
 
 /**
- * Renders one field value: backticks become apostrophes, tabs and line breaks are flattened to spaces, the
- * content is truncated to `VALUE_LIMIT`, and a value containing a space is quoted.
+ * Renders one field value: backticks become apostrophes, tabs and line breaks are flattened to spaces, every
+ * remaining control or formatting character becomes `?`, the content is truncated to `VALUE_LIMIT`, and a value
+ * containing a space is quoted.
  */
 function formatValue(value: string | number): string {
   let text = typeof value === "number" ? String(value) : value
   text = text.replace(/`/g, "'").replace(/[\t\r\n\f\v]+/g, " ")
+  text = printable(text)
   if (text.length > VALUE_LIMIT) text = text.slice(0, VALUE_LIMIT)
   if (text.includes(" ")) text = `"${text}"`
   return text
@@ -43,31 +47,12 @@ function fieldPairs(record: TelemetryRecord): Array<readonly [string, string | n
         ["unknownModels", record.unknownModels.join(",")],
         ["rules", `low:${record.rules.low},medium:${record.rules.medium},high:${record.rules.high}`],
       ]
-    case "dispatch": {
-      const pairs: Array<readonly [string, string | number]> = [
-        ["parentID", record.parentID],
-        ["childID", record.childID],
-        ["tier", record.tier],
-      ]
-      if (record.model !== undefined) pairs.push(["model", record.model])
-      if (record.job !== undefined) pairs.push(["job", record.job])
-      return pairs
-    }
-    case "outcome": {
-      const pairs: Array<readonly [string, string | number]> = [
-        ["childID", record.childID],
-        ["tier", record.tier],
-        ["outcome", record.outcome],
-      ]
-      if (record.failure !== undefined) pairs.push(["failure", record.failure])
-      if (record.status !== undefined) pairs.push(["status", record.status])
-      if (record.replyHead !== undefined) pairs.push(["replyHead", record.replyHead])
-      return pairs
-    }
     case "permission": {
       const pairs: Array<readonly [string, string | number]> = [["sessionID", record.sessionID]]
       if (record.agent !== undefined) pairs.push(["agent", record.agent])
       pairs.push(["action", record.action], ["ruleClass", record.ruleClass], ["effect", record.effect])
+      if (record.program !== undefined) pairs.push(["program", record.program])
+      if (record.tier !== undefined) pairs.push(["tier", record.tier])
       return pairs
     }
     case "failure": {

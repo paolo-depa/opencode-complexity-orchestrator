@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // Reinstalls the plugin cleanly and proves which version is running.
-// Usage: node scripts/reinstall.ts [--spec <package|path>] [--config <file>] [--directory <dir>] [--bin <opencode>] [--restart]
+// Usage: node scripts/reinstall.ts [--spec <package|path>] [--config <file>] [--directory <dir>] [--bin <opencode>] [--restart] [--yes]
+// Destructive removals list what will go and ask for confirmation on a terminal; --yes skips the prompt.
+// Non-interactive input keeps the old behaviour and removes without prompting (pass --yes to make that explicit).
 // The opencode binary is looked up on PATH and in the usual install locations unless --bin or OPENCODE_BIN is given.
 import { execFileSync } from "node:child_process"
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, statSync, utimesSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
+import { createInterface } from "node:readline/promises"
 import { fileURLToPath } from "node:url"
 import { computeBuildId } from "../src/buildId.ts"
-import { findInstalledSrc, hasComments, isLocalSpec, modelKey, normalizeEntries, PACKAGE_NAME, parseConfig } from "./lib.ts"
+import { findInstalledSrc, hasComments, isLocalSpec, leftoverPaths, modelKey, normalizeEntries, PACKAGE_NAME, parseConfig, removeIfConfirmed, writeFileAtomic } from "./lib.ts"
 import { resolveBin } from "./bin.ts"
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..")
@@ -57,18 +60,36 @@ function find(root: string, test: (name: string, path: string) => boolean, depth
   return hits
 }
 
-function purge(label: string, paths: string[]) {
-  for (const path of paths) rmSync(path, { recursive: true, force: true })
-  console.log(`  removed ${paths.length} ${label}${paths.length ? `:\n    ${paths.join("\n    ")}` : ""}`)
+async function confirmRemoval(label: string, paths: string[]): Promise<boolean> {
+  console.log(`  ${paths.length} ${label} to remove:\n    ${paths.join("\n    ")}`)
+  if (flag("yes")) return true
+  if (!process.stdin.isTTY) {
+    console.log("  non-interactive input: removing without a prompt (pass --yes to confirm explicitly)")
+    return true
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout })
+  try {
+    return /^y(es)?$/i.test((await rl.question("  remove them? [y/N] ")).trim())
+  } finally {
+    rl.close()
+  }
 }
 
-const leftoverFiles = () => [
-  ...["agents", "commands", "plugins"].flatMap((folder) =>
-    [join(configHome, folder), join(directory, ".opencode", folder)].flatMap((dir) =>
-      existsSync(dir) ? readdirSync(dir).filter((name) => name.includes("complexity-") || name.includes(PACKAGE_NAME)).map((name) => join(dir, name)) : [],
-    ),
-  ),
-]
+async function purge(label: string, paths: string[]) {
+  if (paths.length === 0) {
+    console.log(`  removed 0 ${label}`)
+    return
+  }
+  const confirmed = await confirmRemoval(label, paths)
+  const removed = removeIfConfirmed(paths, () => confirmed)
+  if (removed.length === 0) {
+    console.log(`  kept ${paths.length} ${label}: not confirmed`)
+    return
+  }
+  console.log(`  removed ${removed.length} ${label}:\n    ${removed.join("\n    ")}`)
+}
+
+const leftoverFiles = () => leftoverPaths(configHome, directory)
 const cacheInstalls = () => find(cacheHome, (name) => name.includes(PACKAGE_NAME))
 
 function agents(): any[] {
@@ -93,7 +114,7 @@ async function main() {
   const restoreEntry = () => {
     const current = parseConfig(readFileSync(configFile, "utf8"))
     const result = normalizeEntries(current, spec, checkout, savedOptions)
-    writeFileSync(configFile, `${JSON.stringify(result.config, null, 2)}\n`)
+    writeFileAtomic(configFile, `${JSON.stringify(result.config, null, 2)}\n`)
     return result
   }
 
@@ -109,8 +130,8 @@ async function main() {
     console.log(`  entries before: ${normalized.found}, after: 1, options kept: ${normalized.options ? "yes" : "none set"}`)
 
     step("Remove the old install and purge leftovers")
-    purge("cached install(s)", cacheInstalls())
-    purge("stray agent/command/plugin file(s)", leftoverFiles())
+    await purge("cached install(s)", cacheInstalls())
+    await purge("stray agent/command/plugin file(s)", leftoverFiles())
 
     step("Install")
     console.log("  local directory: nothing to install, OpenCode loads it in place")
@@ -118,8 +139,8 @@ async function main() {
     try {
       step("Remove the old install and purge leftovers")
       opencode(["plugin", "remove", spec], true)
-      purge("cached install(s)", cacheInstalls())
-      purge("stray agent/command/plugin file(s)", leftoverFiles())
+      await purge("cached install(s)", cacheInstalls())
+      await purge("stray agent/command/plugin file(s)", leftoverFiles())
 
       step("Install")
       console.log(opencode(["plugin", "add", spec]).trim().split("\n").map((line) => `  ${line}`).join("\n"))

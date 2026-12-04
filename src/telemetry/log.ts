@@ -1,8 +1,9 @@
 // The opt-in debug log: a capped ring of small, allowlisted records kept in the plugin's own storage.
 //
 // Privacy is the point. Every record is rebuilt from an explicit per-kind allowlist, so only ids, enums,
-// counts, error keys and classes ever reach storage - never prompts, file contents, credentials or command
-// text. Unknown fields on the way in are dropped, every string is truncated, and numbers must be finite.
+// counts, error keys and classes (plus, for shell permission asks, a sanitized first-word program name) ever
+// reach storage - never prompts, file contents, credentials, command arguments or the full command text.
+// Unknown fields on the way in are dropped, every string is truncated, and numbers must be finite.
 //
 // Storage layout: one entry per record, key `telemetry:<seq zero-padded to 10 digits>`; a meta entry
 // `telemetry:meta` = `{ next, oldest }` where `next` is the seq of the next record and `oldest` the seq of
@@ -13,7 +14,7 @@
 // is swallowed, resetting the cached meta so the next write retries from fresh state.
 
 import type { Clock, StoragePort, StoredValue } from "../metrics/types.ts"
-import type { NewTelemetryRecord, RecordSink, TelemetryOptions, TelemetryRecord } from "./types.ts"
+import type { NewTelemetryRecord, RecordSink, TelemetryRecord } from "./types.ts"
 
 const PREFIX = "telemetry:"
 const META_KEY = "telemetry:meta"
@@ -21,6 +22,9 @@ const SCAN_PAGE_LIMIT = 100
 const STRING_LIMIT = 200
 const LIST_ITEMS = 20
 const LIST_STRING_LIMIT = 120
+/** Mirrors the producer's program rule: re-validated so a hostile or stale value cannot widen it. */
+const PROGRAM_PATTERN = /^[A-Za-z0-9._+-]{1,32}$/
+const TIERS: readonly string[] = ["low", "medium", "high"]
 
 type StoredObject = { [key: string]: StoredValue }
 
@@ -85,6 +89,20 @@ function asRules(value: unknown): StoredObject | undefined {
   return rules
 }
 
+/**
+ * A shell `program`: kept only when it already matches the plain-name rule, otherwise normalised to `other`.
+ * An absent value is dropped (undefined) rather than turned into `other`.
+ */
+function asProgram(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === "string" && PROGRAM_PATTERN.test(value)) return value
+  return "other"
+}
+
+function asTier(value: unknown): string | undefined {
+  return typeof value === "string" && TIERS.includes(value) ? value : undefined
+}
+
 // ---- Per-kind allowlists ------------------------------------------------------------------------------------
 
 function sanitizeSetup(source: { [key: string]: unknown }): StoredObject {
@@ -103,42 +121,6 @@ function sanitizeSetup(source: { [key: string]: unknown }): StoredObject {
   return value
 }
 
-function sanitizeDispatch(source: { [key: string]: unknown }): StoredObject {
-  const value: StoredObject = {}
-  value.kind = "dispatch"
-  const parentID = asString(source.parentID)
-  if (parentID !== undefined) value.parentID = parentID
-  const childID = asString(source.childID)
-  if (childID !== undefined) value.childID = childID
-  const tier = asString(source.tier)
-  if (tier !== undefined) value.tier = tier
-  const model = asString(source.model)
-  if (model !== undefined) value.model = model
-  const job = asNumber(source.job)
-  if (job !== undefined) value.job = job
-  return value
-}
-
-function sanitizeOutcome(source: { [key: string]: unknown }, replies: boolean): StoredObject {
-  const value: StoredObject = {}
-  value.kind = "outcome"
-  const childID = asString(source.childID)
-  if (childID !== undefined) value.childID = childID
-  const tier = asString(source.tier)
-  if (tier !== undefined) value.tier = tier
-  const outcome = asString(source.outcome)
-  if (outcome !== undefined) value.outcome = outcome
-  const failure = asString(source.failure)
-  if (failure !== undefined) value.failure = failure
-  const status = asNumber(source.status)
-  if (status !== undefined) value.status = status
-  if (replies) {
-    const replyHead = asString(source.replyHead)
-    if (replyHead !== undefined) value.replyHead = replyHead
-  }
-  return value
-}
-
 function sanitizePermission(source: { [key: string]: unknown }): StoredObject {
   const value: StoredObject = {}
   value.kind = "permission"
@@ -152,6 +134,13 @@ function sanitizePermission(source: { [key: string]: unknown }): StoredObject {
   if (ruleClass !== undefined) value.ruleClass = ruleClass
   const effect = asString(source.effect)
   if (effect !== undefined) value.effect = effect
+  // The shell-only fields are re-validated here and never stored for any other action.
+  if (action === "shell") {
+    const program = asProgram(source.program)
+    if (program !== undefined) value.program = program
+    const tier = asTier(source.tier)
+    if (tier !== undefined) value.tier = tier
+  }
   return value
 }
 
@@ -172,16 +161,12 @@ function sanitizeFailure(source: { [key: string]: unknown }): StoredObject {
 }
 
 /** Rebuilds a record from its kind's allowlist; unknown kinds and non-objects are dropped. */
-function sanitize(record: unknown, replies: boolean): StoredObject | undefined {
+function sanitize(record: unknown): StoredObject | undefined {
   if (record === null || typeof record !== "object" || Array.isArray(record)) return undefined
   const source = record as { [key: string]: unknown }
   switch (source.kind) {
     case "setup":
       return sanitizeSetup(source)
-    case "dispatch":
-      return sanitizeDispatch(source)
-    case "outcome":
-      return sanitizeOutcome(source, replies)
     case "permission":
       return sanitizePermission(source)
     case "failure":
@@ -206,6 +191,26 @@ function isMeta(value: StoredValue | undefined): value is Meta {
   return next >= oldest
 }
 
+/**
+ * Re-validates the shell-only fields of a stored permission record on read, so a value seeded or written by an
+ * older build (or tampered storage) cannot resurface unvalidated. Other fields are left untouched.
+ */
+function cleanStoredPermission(source: { [key: string]: StoredValue }): { [key: string]: StoredValue } {
+  const copy = { ...source }
+  if (copy.action === "shell") {
+    if (copy.program !== undefined) {
+      const program = asProgram(copy.program)
+      if (program === undefined) delete copy.program
+      else copy.program = program
+    }
+    if (copy.tier !== undefined && asTier(copy.tier) === undefined) delete copy.tier
+  } else {
+    delete copy.program
+    delete copy.tier
+  }
+  return copy
+}
+
 /** Validates a stored record just enough to type it: known kind, finite numeric at and seq. */
 function parseStored(value: StoredValue | undefined): TelemetryRecord | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined
@@ -213,8 +218,6 @@ function parseStored(value: StoredValue | undefined): TelemetryRecord | undefine
   const kind = source.kind
   if (
     kind !== "setup" &&
-    kind !== "dispatch" &&
-    kind !== "outcome" &&
     kind !== "permission" &&
     kind !== "failure"
   ) {
@@ -222,17 +225,18 @@ function parseStored(value: StoredValue | undefined): TelemetryRecord | undefine
   }
   if (typeof source.at !== "number" || !Number.isFinite(source.at)) return undefined
   if (typeof source.seq !== "number" || !Number.isFinite(source.seq)) return undefined
+  if (kind === "permission") return cleanStoredPermission(source) as unknown as TelemetryRecord
   return value as unknown as TelemetryRecord
 }
 
 // ---- Factory ------------------------------------------------------------------------------------------------
 
 /**
- * Creates the debug-log sink. With `options === false` every method is a no-op that never touches the port.
+ * Creates the debug-log sink. With `enabled === false` every method is a no-op that never touches the port.
  * Otherwise writes are serialized through one promise chain and the ring keeps the newest `cap` records.
  */
-export function createRingSink(port: StoragePort, clock: Clock, options: TelemetryOptions, cap = 500): RecordSink {
-  if (options === false) {
+export function createRingSink(port: StoragePort, clock: Clock, enabled: boolean, cap = 500): RecordSink {
+  if (!enabled) {
     return {
       write() {
         // Telemetry is off: nothing is recorded and the port is never touched.
@@ -243,7 +247,6 @@ export function createRingSink(port: StoragePort, clock: Clock, options: Telemet
     }
   }
 
-  const replies = options.replies
   let meta: Meta | undefined
   let chain: Promise<void> = Promise.resolve()
 
@@ -309,7 +312,7 @@ export function createRingSink(port: StoragePort, clock: Clock, options: Telemet
 
   function write(record: NewTelemetryRecord): void {
     try {
-      const sanitized = sanitize(record as unknown, replies)
+      const sanitized = sanitize(record as unknown)
       if (sanitized === undefined) return
       const at = clock.now()
       if (typeof at !== "number" || !Number.isFinite(at)) return

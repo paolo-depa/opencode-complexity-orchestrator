@@ -152,8 +152,6 @@ export function unionBusy(ds: readonly Dispatch[]): number {
   return total
 }
 
-const tiers: readonly Tier[] = ["low", "medium", "high"]
-
 function dispatchesOf(ds: readonly Dispatch[], tier: Tier): readonly Dispatch[] {
   return ds.filter((d) => d.tier === tier)
 }

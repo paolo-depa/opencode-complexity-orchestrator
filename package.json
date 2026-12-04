@@ -4,6 +4,9 @@
   "description": "OpenCode plugin: an orchestrator that splits jobs and routes each task to a low, medium or high complexity tier, each bound to a model you choose.",
   "type": "module",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
   "exports": {
     ".": "./src/index.ts"
   },

@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { decide, type AvailableModels } from "../../src/decide.ts"
+import { decide, decideUnavailable, sanitizeReason, MAX_CATALOG_FAILURES, type AvailableModels } from "../../src/decide.ts"
 import { buildAgents, buildSetupNeeded } from "../../src/agents.ts"
 import { findUnavailable, parseOptions } from "../../src/config.ts"
 import { AGENT_IDS } from "../../src/permissions.ts"
@@ -73,4 +73,33 @@ test("decide(parseOptions(o), ...) matches the old parse-inside decision", () =>
       assert.deepEqual(actual.agents, expected.agents, `agents for ${JSON.stringify(raw)} / ${JSON.stringify(available)}`)
     }
   }
+})
+
+// ---- Model list unavailable (fail closed) -------------------------------------------------------------------
+
+test("model list unavailable: fail closed to setup-needed with the attempts and the reason", () => {
+  assert.equal(MAX_CATALOG_FAILURES, 3)
+  const decision = decideUnavailable(parseOptions(options), "connection refused", "b")
+  assert.deepEqual(decision.errors, ["model list unavailable after 3 attempts: connection refused"])
+  assert.deepEqual(decision.agents.map((agent) => agent.id), [AGENT_IDS.orchestrator], "no tier, no fallback model")
+  assert.equal(decision.agents[0].model, undefined)
+  assert.match(decision.agents[0].system, /model list unavailable after 3 attempts: connection refused/)
+  assert.ok(decision.config !== undefined)
+})
+
+test("model list unavailable never hides the option errors of a malformed config", () => {
+  const decision = decideUnavailable(parseOptions({}), "boom", "b")
+  assert.deepEqual(decision, decide(parseOptions({}), undefined, "b"))
+  assert.doesNotMatch(decision.errors.join("\n"), /unavailable/)
+})
+
+test("sanitizeReason keeps the first line only, bounded, without a stack", () => {
+  const error = new Error("socket hang up\n    at Foo.bar (/secret/path.ts:1:2)\n    at baz")
+  assert.equal(sanitizeReason(error), "socket hang up")
+  assert.equal(sanitizeReason("plain   string\twith  spaces"), "plain string with spaces")
+  assert.equal(sanitizeReason(new Error("")), "unknown error")
+  assert.equal(sanitizeReason(undefined), "unknown error")
+  const long = sanitizeReason(new Error("x".repeat(500)))
+  assert.ok(long.length <= 120, `length ${long.length}`)
+  assert.ok(long.endsWith("…"))
 })

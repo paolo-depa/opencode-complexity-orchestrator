@@ -1,10 +1,6 @@
-// Types only. Every record field is allowlisted: ids, enums, counts, error KEYS and classes. Never prompts, file
-// contents, credentials or command text. `replyHead` exists only when the `replies` option is on.
-
-import type { DispatchOutcome, FailureClass, Tier } from "../metrics/types.ts"
-
-/** Off by default (`false`). `replies: true` also records the first 200 characters of a child's reply. */
-export type TelemetryOptions = false | { readonly replies: boolean }
+// Types only. Every record field is allowlisted: ids, enums, counts, error KEYS and classes, plus (for shell
+// permission asks) a sanitized program name. Never prompts, file contents, credentials, command arguments or the
+// full command text.
 
 interface RecordBase {
   /** Epoch ms, set by the sink from its clock. */
@@ -24,25 +20,6 @@ export interface SetupRecord extends RecordBase {
   readonly rules: { readonly low: number; readonly medium: number; readonly high: number }
 }
 
-export interface DispatchRecord extends RecordBase {
-  readonly kind: "dispatch"
-  readonly parentID: string
-  readonly childID: string
-  readonly tier: Tier
-  readonly model?: string
-  readonly job?: number
-}
-
-export interface OutcomeRecord extends RecordBase {
-  readonly kind: "outcome"
-  readonly childID: string
-  readonly tier: Tier
-  readonly outcome: DispatchOutcome
-  readonly failure?: FailureClass
-  readonly status?: number
-  readonly replyHead?: string
-}
-
 export interface PermissionRecord extends RecordBase {
   readonly kind: "permission"
   readonly sessionID: string
@@ -51,6 +28,13 @@ export interface PermissionRecord extends RecordBase {
   /** Coarse class of the matched rule (e.g. "remote-shell", "env-file", "default"), never the resource itself. */
   readonly ruleClass: string
   readonly effect: "allow" | "deny" | "ask"
+  /**
+   * For `shell` actions only: the FIRST word of the command, kept only when it is a plain program name
+   * (`^[A-Za-z0-9._+-]{1,32}$`, no `/` or `\`), otherwise `"other"`. Never the arguments or full command.
+   */
+  readonly program?: string
+  /** For `shell` actions only: the worker tier, derived from the session agent id when known. */
+  readonly tier?: "low" | "medium" | "high"
 }
 
 export interface FailureRecord extends RecordBase {
@@ -63,7 +47,7 @@ export interface FailureRecord extends RecordBase {
   readonly attempt?: number
 }
 
-export type TelemetryRecord = SetupRecord | DispatchRecord | OutcomeRecord | PermissionRecord | FailureRecord
+export type TelemetryRecord = SetupRecord | PermissionRecord | FailureRecord
 
 /** What producers hand over; the sink adds `at` and `seq`. */
 export type NewTelemetryRecord = TelemetryRecord extends infer R ? (R extends RecordBase ? Omit<R, "at" | "seq"> : never) : never

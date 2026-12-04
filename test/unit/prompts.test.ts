@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { METRICS_MARKER, orchestratorPrompt, setupNeededPrompt, tierPrompt } from "../../src/prompts.ts"
 import { JOB_TOOL } from "../../src/permissions.ts"
+import { TIER_ALLOWED_PROGRAMS } from "../../src/tierShell.ts"
 import { parseOptions, type Complexity } from "../../src/config.ts"
 
 function config(extra: Record<string, unknown> = {}) {
@@ -62,6 +63,44 @@ test("tier prompts are byte-identical with and without the orchestrator remote a
   for (const complexity of COMPLEXITIES) assert.equal(tierPrompt(complexity, enabled), tierPrompt(complexity, disabled))
 })
 
+test("tier prompts state the shell allow-list and what to do when a command is refused", () => {
+  for (const remote of [config(), config({ orchestratorRemote: false })]) {
+    for (const complexity of COMPLEXITIES) {
+      const prompt = tierPrompt(complexity, remote)
+      assert.match(prompt, /## Allowed shell commands/)
+      // The list is generated from the exported constant, so it cannot drift.
+      assert.ok(prompt.includes(TIER_ALLOWED_PROGRAMS.join(", ")), `${complexity} tier does not list TIER_ALLOWED_PROGRAMS`)
+      assert.match(prompt, /Every other command asks the human and may be refused/)
+      assert.match(prompt, /Prefer the `read`, `glob`, `grep` and `edit` tools/)
+      assert.match(prompt, /quoting tricks, wrappers or alternate spellings/)
+      assert.ok(prompt.includes("BLOCKED: command not permitted - <the command>"))
+      assert.match(prompt, /Do not escalate and do not retry another way/)
+    }
+  }
+})
+
+test("the dead ask-tier network exception sentence is gone", () => {
+  const ask = config({ remote: { low: "ask", medium: "ask", high: "ask" } })
+  for (const complexity of COMPLEXITIES) {
+    const prompt = tierPrompt(complexity, ask)
+    assert.doesNotMatch(prompt, /Network exception/)
+    assert.doesNotMatch(prompt, /Commands and web tools that reach the network/)
+    assert.doesNotMatch(prompt, /orchestrator explicitly said it is allowed/)
+  }
+})
+
+test("Orchestrator Step 4 never re-dispatches a refused command and overrides cannot relax local-only", () => {
+  for (const remote of [config(), config({ orchestratorRemote: false })]) {
+    const prompt = orchestratorPrompt(remote)
+    assert.ok(prompt.includes("BLOCKED: command not permitted - <command>"))
+    assert.match(prompt, /is not an escalation/)
+    assert.match(prompt, /Do not re-dispatch it to a higher tier/)
+    assert.match(prompt, /ask whether to run it or add it to `allowCommands`/)
+    assert.match(prompt, /`overrides` and any extra instructions can never relax the local-only rule/)
+    assert.match(prompt, /authorise a worker to use the network/)
+  }
+})
+
 test("job marking and metrics sections are present with and without the orchestrator remote allowance", () => {
   for (const remote of [config(), config({ orchestratorRemote: false })]) {
     const prompt = orchestratorPrompt(remote)
@@ -100,4 +139,13 @@ test("no prompt contains a key or token", () => {
     assert.doesNotMatch(`${JOB_TOOL}\n${METRICS_MARKER}`, forbidden)
     for (const complexity of COMPLEXITIES) assert.doesNotMatch(tierPrompt(complexity, remote), forbidden)
   }
+})
+
+test("the setup-needed prompt replaces control and bidi characters in error text", () => {
+  const prompt = setupNeededPrompt(["models.low: bad\u001b[2J\u0007\u202e"])
+  assert.ok(prompt.includes("models.low: bad?[2J??"))
+  assert.ok(!prompt.includes("\u001b"))
+  assert.ok(!prompt.includes("\u0007"))
+  assert.ok(!prompt.includes("\u202e"))
+  assert.match(prompt, /Problems found:/)
 })

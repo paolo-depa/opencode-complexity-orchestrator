@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { Plugin } from "@opencode/plugin"
 import { watchEvents } from "../../../src/metrics/events.ts"
-import type { ChildCreated, WatchDeps } from "../../../src/metrics/events.ts"
+import type { WatchDeps } from "../../../src/metrics/events.ts"
 import type { Jobs } from "../../../src/metrics/jobs.ts"
 import type { JobMarker } from "../../../src/metrics/types.ts"
 
@@ -100,14 +100,12 @@ function sessionCreated(childID: string, parentID: string, agent: string | undef
 function makeDeps(
   controller: AbortController,
   jobs: Jobs,
-  onChild: (c: ChildCreated) => void,
   sleeps: number[],
   abortAfter: number,
 ): WatchDeps {
   return {
     jobs,
     signal: controller.signal,
-    onChild,
     sleep: async (ms: number): Promise<void> => {
       sleeps.push(ms)
       if (sleeps.length >= abortAfter) controller.abort()
@@ -121,29 +119,21 @@ test("watchEvents is assignable to the real event port type", () => {
   assert.equal(typeof _check, "function")
 })
 
-test("attaches a child created by a tier agent and reports it", async () => {
+test("attaches a child created by a tier agent", async () => {
   const controller = new AbortController()
   const { jobs, attempts } = makeJobs()
-  const children: ChildCreated[] = []
   const sleeps: number[] = []
   const port = makeEventPort([{ events: [sessionCreated("child-1", "parent-1", "complexity-low", 1234)] }])
 
-  await watchEvents(
-    port as unknown as EventPort,
-    makeDeps(controller, jobs, (c) => children.push(c), sleeps, 1),
-  )
+  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, sleeps, 1))
 
   assert.equal(port.subscribeCount, 1)
   assert.deepEqual(attempts, [{ parentID: "parent-1", childID: "child-1" }])
-  assert.deepEqual(children, [
-    { parentID: "parent-1", childID: "child-1", agent: "complexity-low", tier: "low", created: 1234 },
-  ])
 })
 
 test("ignores children whose agent is not a tier", async () => {
   const controller = new AbortController()
   const { jobs, attempts } = makeJobs()
-  const children: ChildCreated[] = []
   const sleeps: number[] = []
   const port = makeEventPort([
     {
@@ -155,16 +145,14 @@ test("ignores children whose agent is not a tier", async () => {
     },
   ])
 
-  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, (c) => children.push(c), sleeps, 1))
+  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, sleeps, 1))
 
   assert.deepEqual(attempts, [])
-  assert.deepEqual(children, [])
 })
 
 test("ignores events without parentID and malformed data, then handles a valid one", async () => {
   const controller = new AbortController()
   const { jobs, attempts } = makeJobs()
-  const children: ChildCreated[] = []
   const sleeps: number[] = []
   const port = makeEventPort([
     {
@@ -178,18 +166,14 @@ test("ignores events without parentID and malformed data, then handles a valid o
     },
   ])
 
-  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, (c) => children.push(c), sleeps, 1))
+  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, sleeps, 1))
 
   assert.deepEqual(attempts, [{ parentID: "p1", childID: "c2" }])
-  assert.deepEqual(children, [
-    { parentID: "p1", childID: "c2", agent: "complexity-medium", tier: "medium", created: 5 },
-  ])
 })
 
 test("ignores event types other than session.created", async () => {
   const controller = new AbortController()
   const { jobs, attempts } = makeJobs()
-  const children: ChildCreated[] = []
   const sleeps: number[] = []
   const port = makeEventPort([
     {
@@ -201,17 +185,14 @@ test("ignores event types other than session.created", async () => {
     },
   ])
 
-  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, (c) => children.push(c), sleeps, 1))
+  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, sleeps, 1))
 
   assert.deepEqual(attempts, [{ parentID: "p1", childID: "c1" }])
-  assert.equal(children.length, 1)
-  assert.equal(children[0].tier, "high")
 })
 
 test("an attach rejection does not stop the loop: the next event is still handled", async () => {
   const controller = new AbortController()
   const { jobs, attempts } = makeJobs(1)
-  const children: ChildCreated[] = []
   const sleeps: number[] = []
   const port = makeEventPort([
     {
@@ -219,46 +200,12 @@ test("an attach rejection does not stop the loop: the next event is still handle
     },
   ])
 
-  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, (c) => children.push(c), sleeps, 1))
+  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, sleeps, 1))
 
   assert.deepEqual(attempts, [
     { parentID: "p1", childID: "c1" },
     { parentID: "p1", childID: "c2" },
   ])
-  // The first attach threw before onChild; the second one reported.
-  assert.deepEqual(children, [
-    { parentID: "p1", childID: "c2", agent: "complexity-medium", tier: "medium", created: 2 },
-  ])
-})
-
-test("an onChild throw does not stop the loop: the next event is still handled", async () => {
-  const controller = new AbortController()
-  const { jobs, attempts } = makeJobs()
-  const reported: string[] = []
-  const sleeps: number[] = []
-  const port = makeEventPort([
-    {
-      events: [sessionCreated("c1", "p1", "complexity-low", 1), sessionCreated("c2", "p1", "complexity-high", 2)],
-    },
-  ])
-
-  const deps = makeDeps(
-    controller,
-    jobs,
-    (c) => {
-      reported.push(c.childID)
-      if (c.childID === "c1") throw new Error("onChild failed")
-    },
-    sleeps,
-    1,
-  )
-  await watchEvents(port as unknown as EventPort, deps)
-
-  assert.deepEqual(attempts, [
-    { parentID: "p1", childID: "c1" },
-    { parentID: "p1", childID: "c2" },
-  ])
-  assert.deepEqual(reported, ["c1", "c2"])
 })
 
 test("resubscribes with exponential backoff capped at the maximum", async () => {
@@ -268,7 +215,7 @@ test("resubscribes with exponential backoff capped at the maximum", async () => 
   const scripts: FakeScript[] = Array.from({ length: 8 }, () => ({ events: [] }))
   const port = makeEventPort(scripts)
 
-  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, () => {}, sleeps, 8))
+  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, sleeps, 8))
 
   assert.equal(port.subscribeCount, 8)
   assert.deepEqual(sleeps, [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000])
@@ -285,7 +232,7 @@ test("backoff resets to the initial delay after a productive subscription", asyn
     { events: [] },
   ])
 
-  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, () => {}, sleeps, 4))
+  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, sleeps, 4))
 
   assert.equal(port.subscribeCount, 4)
   assert.deepEqual(sleeps, [500, 1000, 500, 1000])
@@ -352,7 +299,7 @@ test("a synchronous subscribe throw is treated like a stream failure", async () 
   const sleeps: number[] = []
   const port = makeEventPort([{ throwSync: true }, { throwSync: true }])
 
-  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, () => {}, sleeps, 2))
+  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, sleeps, 2))
 
   assert.equal(port.subscribeCount, 2)
   assert.deepEqual(sleeps, [500, 1000])
@@ -367,7 +314,7 @@ test("a stream that throws after delivering an event is resubscribed", async () 
     { throwAfter: true },
   ])
 
-  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, () => {}, sleeps, 2))
+  await watchEvents(port as unknown as EventPort, makeDeps(controller, jobs, sleeps, 2))
 
   assert.deepEqual(attempts, [{ parentID: "p1", childID: "c1" }])
   assert.equal(port.subscribeCount, 2)

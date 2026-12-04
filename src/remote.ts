@@ -1,5 +1,6 @@
 import type { OrchestratorRemote } from "./config.ts"
 import type { Rule } from "./permissions.ts"
+import { SHAPE_FRAGMENTS, shapeGuards, slashVariants } from "./shellShape.ts"
 
 /*
  * Remote allowance for the orchestrator (never for the three worker tiers).
@@ -12,20 +13,48 @@ import type { Rule } from "./permissions.ts"
  *
  *   1. `shell * deny`                       the broad deny (everything not listed below)
  *   2. READ allowlist                       effect = remote.read   (fetch, ls-remote, gh view/list ...)
- *   3. WRITE rules                          effect = remote.write  ("ask" or "deny", never "allow")
- *   4. `gh api *`                           write class, always (a raw API call can do anything)
- *   5. extraCommands                        write class, one pattern per configured entry
- *   6. DESTRUCTIVE denies                   force/delete/mirror/prune push, destructive gh commands
- *   7. OPTION-EXECUTION denies              git options that run commands or inject config
- *   8. redirection deny                     any `>` (see "Over-blocking")
- *   9. CREDENTIAL denies (b)                commands that print remote URLs / settings
- *  10. CREDENTIAL denies (a)                any mention of a well-known credential file
+ *   3. READ guards                          effect = "ask", ONLY while remote.read is "allow": a read
+ *                                           command with a shape fragment (quote, tab, brace, `$`,
+ *                                           backtick, newline ...), a flag with a slash early in its
+ *                                           name (the host's view of a backslash) or a URL/path target
+ *   4. WRITE rules                          effect = remote.write  ("ask" or "deny", never "allow")
+ *   5. `gh api *`                           write class, always (a raw API call can do anything)
+ *   6. extraCommands                        write class, one pattern per configured entry
+ *   7. DESTRUCTIVE denies                   force/delete/mirror/prune push, destructive gh commands,
+ *                                           and the fetches that can overwrite/delete local refs
+ *   8. OPTION-EXECUTION denies              git options that run commands or inject config
+ *   9. redirection deny                     any `>` (see "Over-blocking")
+ *  10. CREDENTIAL denies (b)                commands that print remote URLs / settings
+ *  11. CREDENTIAL denies (a)                any mention of a well-known credential file
  *
- * Rules 6 to 10 come after every allow/ask rule, so they win, and no option can change them: they
- * are emitted even when git and github are both false and whatever remote.read/write are.
+ * Rules 7 to 11 come after every allow/ask rule, so they win, and no option can change them: they
+ * are emitted even when git and github are both false and whatever remote.read/write are. Rule 3
+ * is not emitted for read "ask" or "deny" (it would be redundant, or would turn a deny into an
+ * ask); it sits before rule 4 so that a later write/extraCommands rule or deny still wins.
+ *
+ * READ guards (rule 3) exist because the host matches the RAW command text: `git fetch . "--upload-pack=x"`,
+ * a tab before the flag, or brace expansion (`{--upload-pack=x,}`) hide an option from every
+ * deny below, and `git fetch *` would still allow the command. A read command that contains such
+ * a fragment therefore asks. A read command whose target looks like a URL or a path (`://`, `@`,
+ * `file:`, or a word starting with `.`, `/` or `~`) asks too: the read class is meant for
+ * configured remote names, and an arbitrary URL is an exfiltration channel while a local path
+ * makes git execute `--upload-pack`. Plain `git fetch`, `git fetch origin [branch]` and
+ * `git ls-remote origin` stay allowed. Quoted arguments of gh read commands (`gh search issues
+ * "foo bar"`) ask for the same reason; that is an accepted cost.
  *
  * The git patterns are only emitted when remote.git is true, the gh patterns only when
  * remote.github is true. extraCommands are independent of both.
+ *
+ * THE BACKSLASH LIMIT. The host rewrites every backslash to a slash in the pattern and in the
+ * command before matching (verified live), so a pattern can not match a backslash: there is no
+ * backslash fragment, and a slash in a branch or ref name (`git fetch origin feature/x`) is
+ * ordinary. Bash still reads a backslash as a quote (`--u\pload-pack` is `--upload-pack`), but
+ * the host sees `--u/pload-pack`, which no flag deny matches. Hence the read class asks for a
+ * flag token that has a slash within its first characters (`-` then up to six characters then
+ * `/`; `?` also matches a space, so a short flag followed by a slashed value may ask too, an
+ * accepted cost). A write-class command with such a spelling still asks (or denies, write:deny):
+ * only the "destructive" deny degrades to an ask. Credential names carry the one-slash spellings
+ * (see credentialShellRules). Two or more backslashes inside one flag or name are not recognised.
  *
  * This is a BEST-EFFORT filter over command TEXT, not a sandbox. The write class defaults to
  * "ask", so a human sees every command that changes remote state; the denies are defence in depth
@@ -33,7 +62,7 @@ import type { Rule } from "./permissions.ts"
  *
  *  - Patterns only see text. Quoting that splits a word (`gh api -X DE""LETE`), variable
  *    expansion, aliases, shell functions and similar tricks are not understood. For `git push`
- *    any quote, backslash, `$`, backtick or `{` makes the command deny (fail closed); for the other
+ *    any quote, `$`, backtick or `{` makes the command deny (fail closed); for the other
  *    commands this is NOT done because quotes are normal there (`--body "..."`).
  *  - `?` matches a space too, so patterns cannot say "one flag letter". Combined short flags are
  *    therefore covered only for two-letter clusters whose other letter is one of u n v q 4 6
@@ -69,14 +98,30 @@ import type { Rule } from "./permissions.ts"
  *  - ANY `>` in an allowlisted command denies (`2>&1`, `--jq '.n > 3'`, `-> ` in a PR body). It
  *    is the only way to stop `gh pr view 3 > AGENTS.md` from bypassing the orchestrator's edit
  *    deny. Reword the text or avoid redirections.
- *  - `git push` with a quote, backslash, `$`, backtick or `{` anywhere denies.
+ *  - `git push` with a quote, `$`, backtick or `{` anywhere denies (not a backslash: see above).
+ *  - `git fetch`, `git ls-remote` and the allowed gh read commands with a quote, tab, backslash,
+ *    `$`, backtick, brace, `<(`, `>(`, `$'`, `$"` or newline ask (read guards above). The host does not scan
+ *    `eval`, here-documents or `bash -c`, which are not allowlisted at all.
  *  - `git push --follow-tags` ASKS (it is not a force push); `-?f` style clusters are enumerated
  *    rather than wildcarded precisely so that `--follow-tags` is not caught.
  *  - `git fetch|pull` with `-f`, `--for*` or a `+refspec` denies (forced overwrite of local refs).
- *    `git fetch --prune` is ALLOWED: it only deletes local remote-tracking refs.
+ *  - `git fetch` with `--prune-tags`/`-P`, `--depth*`/`--deepen*`, `--shallow-*`, `--unshallow` or
+ *    ANY `:` in the command denies. Plain `git fetch --prune` is ALLOWED: with the default
+ *    refspec it only deletes local remote-tracking refs. That is NOT true in general (confirmed
+ *    by probe): with a refspec such as `refs/heads/*:refs/heads/*`, `--prune` deletes local
+ *    branches that are missing on the remote, and `--prune-tags` deletes local tags. A colon
+ *    refspec is what makes the first possible, hence the colon deny. A `:` also appears in URLs
+ *    and `host:path` targets, so `git fetch https://x/y.git` denies (not just asks); the same
+ *    URL given to `git ls-remote` only asks. Short-flag clusters are covered for `-?P` with one
+ *    of a f k p t u n q v 4 6 before the P; a longer cluster (`-qvP`) is not, and then only the
+ *    colon deny and the flag-less default protect the tags.
+ *  - A local path given WITHOUT a leading `.`, `/` or `~` (`git fetch sub/dir`) cannot be told
+ *    from a remote name by a pattern and is allowed: it is a limit of the text filter.
  *  - git options starting with `--co`, `--ex`, `--te`, `--upl`, `--rece`: e.g. `git pull --commit`
  *    and `git clone --template` deny. A token starting with `-c` denies.
  *  - A branch or remote named like a denied flag token (`git push origin +x`, `:x`) denies.
+ *  - `git remote prune` denies: it prints the remote URL, with any embedded token, when it
+ *    prunes (verified live). `git fetch --prune` is the replacement and redacts the URL.
  *  - `git remote *-v*` style: `-v`/`--verbose` as a separate token denies; a remote literally
  *    named `show`, `get-url` or a branch named `config` denies in the `git * ...` rules.
  *  - `gh api` with the text "delete" in any case anywhere (even in a body) denies.
@@ -129,11 +174,49 @@ const GH_READ = [
   "gh status *",
 ]
 
+/**
+ * Shape fragments that make a read command ask. SHAPE_FRAGMENTS only lists the empty quote pair, but
+ * these commands have no use for any quote, `$`, brace or line break, and a quoted flag
+ * (`"--upload-pack=x"`) is exactly what hides it from the denies (finding F-01).
+ */
+const READ_SHAPE_FRAGMENTS: readonly string[] = [...SHAPE_FRAGMENTS, '"', "'", "$", "{", "}", "\n", "\r"]
+
+/**
+ * The host's view of a backslash inside a flag: `--u\pload-pack` reaches the patterns as
+ * `--u/pload-pack`, which no `--upl*` deny matches. A word that starts with `-` and has a slash
+ * within its first seven characters asks (also a bare `-` then slash: `-\c`). Flags in the denies
+ * are recognised by prefixes of at most eight characters, so a slash further in leaves the prefix intact.
+ */
+function slashFlagGuards(scopes: readonly string[]): Rule[] {
+  const patterns: string[] = []
+  for (const scope of scopes) {
+    for (let gap = 0; gap <= 6; gap++) patterns.push(`${scope} -${"?".repeat(gap)}/*`, `${scope} * -${"?".repeat(gap)}/*`)
+  }
+  return patterns.map((pattern) => shell(pattern, "ask"))
+}
+
+/** `git fetch *` -> `git fetch`: the literal prefix a guard is scoped to. */
+function scopesOf(patterns: readonly string[]): string[] {
+  return patterns.map((pattern) => pattern.replace(/ \*$/, ""))
+}
+
+/**
+ * A positional that is a URL or a path, not a configured remote name: `://`, `@` (user@host), `file:`,
+ * or a word starting with `.`, `/` or `~`. They ask (rule 3).
+ */
+const GIT_READ_TARGETS = ["git fetch", "git ls-remote"].flatMap((prefix) => [
+  `${prefix} *://*`,
+  `${prefix} *@*`,
+  `${prefix} *file:*`,
+  ...tokenPatterns(prefix, [".", "/", "~"]),
+])
+
 const GIT_WRITE = [
   "git push *",
   "git pull *",
   "git clone *",
-  ...["add", "set-url", "remove", "rename", "prune"].map((verb) => `git remote ${verb} *`),
+  // not "prune": that one is denied below (CREDENTIAL_COMMANDS)
+  ...["add", "set-url", "remove", "rename"].map((verb) => `git remote ${verb} *`),
 ]
 
 const GH_WRITE = [
@@ -170,11 +253,25 @@ const GH_DESTRUCTIVE = [
  */
 const GIT_PUSH_DESTRUCTIVE = tokenPatterns("git push", ["-f", "-d", "--for", "--de", "--m", "--pru", ...clusters("f"), ...clusters("d"), "+", ":"])
 
-/** Metacharacters that could hide a flag or refspec from the patterns above (fail closed). */
-const GIT_PUSH_OBFUSCATION = ["\"", "'", "\\", "$", "`", "{"].map((char) => `git push *${char}*`)
+/**
+ * Metacharacters that could hide a flag or refspec from the patterns above (fail closed). Not the
+ * backslash: the host sees it as a slash, which every branch name (`feature/x`) contains.
+ */
+const GIT_PUSH_OBFUSCATION = ["\"", "'", "$", "`", "{"].map((char) => `git push *${char}*`)
 
 /** Forced overwrite of local refs through fetch/pull: the same flags and `+refspec` deny. */
 const GIT_FETCH_PULL_FORCE = ["fetch", "pull"].flatMap((command) => tokenPatterns(`git ${command}`, ["-f", "--for", "+"]))
+
+/**
+ * Fetches that can overwrite or delete local refs or history. A `:` means a refspec (or a URL, see the
+ * header): `refs/heads/*:refs/heads/*` makes --prune delete local branches. `--prune-` is
+ * `--prune-tags`; `--dep`/`--dee` are `--depth`/`--deepen`; `--sh` is `--shallow-*`; `--un` is
+ * `--unshallow`.
+ */
+const GIT_FETCH_LOCAL_DAMAGE = [
+  ...tokenPatterns("git fetch", ["--prune-", "--dep", "--dee", "--sh", "--un", "-P", ...["a", "f", "k", "p", "t", ...CLUSTER_LETTERS].map((other) => `-${other}P`)]),
+  "git fetch *:*",
+]
 
 /** git options that run arbitrary commands or inject configuration. */
 const GIT_OPTION_EXECUTION = [
@@ -193,6 +290,9 @@ const CREDENTIAL_COMMANDS = [
   "git remote * show *",
   "git remote get-url *",
   "git remote * get-url *",
+  // `git remote prune` prints `URL: <remote url>` when it prunes, token included: verified live
+  "git remote prune *",
+  "git remote * prune *",
   ...tokenPatterns("git ls-remote", ["--get"]),
   "git config *",
   "git * config *",
@@ -227,7 +327,10 @@ const KEY_FILES = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]
 
 /** (a) For every agent: deny any command text that mentions a credential file. */
 export function credentialShellRules(): Rule[] {
-  return [...CREDENTIAL_FILES, ...KEY_FILES].map((fragment) => shell(`*${fragment}*`, "deny"))
+  // Plus the spelling with one slash inside the name: the host sees a backslash as a slash, so a
+  // name with one backslash in it reaches the pattern with a slash while bash opens the real file.
+  const fragments = [...CREDENTIAL_FILES, ...KEY_FILES].flatMap((fragment) => [fragment, ...slashVariants(fragment)])
+  return fragments.map((fragment) => shell(`*${fragment}*`, "deny"))
 }
 
 /**
@@ -250,6 +353,13 @@ export function orchestratorShellRules(remote: OrchestratorRemote): Rule[] {
   if (remote.git) add(GIT_READ, remote.read)
   if (remote.github) add(GH_READ, remote.read)
 
+  // Rule 3: only while read is "allow" (see the header), and before every write rule.
+  if (remote.read === "allow") {
+    if (remote.git) rules.push(...shapeGuards("ask", scopesOf(GIT_READ), READ_SHAPE_FRAGMENTS), ...slashFlagGuards(scopesOf(GIT_READ)))
+    if (remote.git) add(GIT_READ_TARGETS, "ask")
+    if (remote.github) rules.push(...shapeGuards("ask", scopesOf(GH_READ), READ_SHAPE_FRAGMENTS), ...slashFlagGuards(scopesOf(GH_READ)))
+  }
+
   if (remote.git) add(GIT_WRITE, remote.write)
   if (remote.github) add(GH_WRITE, remote.write)
 
@@ -260,6 +370,7 @@ export function orchestratorShellRules(remote: OrchestratorRemote): Rule[] {
   add(GIT_PUSH_DESTRUCTIVE, "deny")
   add(GIT_PUSH_OBFUSCATION, "deny")
   add(GIT_FETCH_PULL_FORCE, "deny")
+  add(GIT_FETCH_LOCAL_DAMAGE, "deny")
   add(GH_DESTRUCTIVE, "deny")
 
   add(GIT_OPTION_EXECUTION, "deny")

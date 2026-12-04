@@ -1,9 +1,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { walkTsFiles } from "../../src/buildId.ts"
 
 type Violation = { line: number; specifier: string }
 
@@ -106,16 +107,6 @@ function scanDynamic(source: string): Violation[] {
 
 function scanSource(source: string): Violation[] {
   return [...scanStatic(source), ...scanDynamic(source)].sort((a, b) => a.line - b.line)
-}
-
-function walkTsFiles(dir: string): string[] {
-  const files: string[] = []
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) files.push(...walkTsFiles(full))
-    else if (entry.isFile() && entry.name.endsWith(".ts")) files.push(full)
-  }
-  return files
 }
 
 function findNodeModulesAncestor(start: string): string | undefined {

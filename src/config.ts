@@ -1,4 +1,4 @@
-import type { TelemetryOptions } from "./telemetry/types.ts"
+import { printable } from "./text.ts"
 
 export const COMPLEXITIES = ["low", "medium", "high"] as const
 export type Complexity = (typeof COMPLEXITIES)[number]
@@ -27,12 +27,13 @@ export interface Config {
   remote: Record<Complexity, Remote>
   overrides: Partial<Record<Complexity, string>>
   orchestratorRemote: OrchestratorRemote | false
-  telemetry: TelemetryOptions
+  allowCommands: string[]
+  telemetry: boolean
 }
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] }
 
-const OPTION_KEYS = ["models", "orchestratorModel", "remote", "overrides", "orchestratorRemote", "telemetry"]
+const OPTION_KEYS = ["models", "orchestratorModel", "remote", "overrides", "orchestratorRemote", "allowCommands", "telemetry"]
 
 const DEFAULT_REMOTE: Record<Complexity, Remote> = { low: "deny", medium: "deny", high: "ask" }
 
@@ -52,20 +53,66 @@ function defaultOrchestratorRemote(): OrchestratorRemote {
   return { ...DEFAULT_ORCHESTRATOR_REMOTE, extraCommands: [] }
 }
 
+/**
+ * True when `value` contains a character `printable` would replace, except those listed in `allowed`. Used to
+ * reject control and formatting characters without echoing the offending value back in the error message.
+ */
+function containsUnprintable(value: string, allowed = ""): boolean {
+  for (const char of value) {
+    if (allowed.includes(char)) continue
+    if (printable(char) !== char) return true
+  }
+  return false
+}
+
 function checkExtraCommand(value: unknown): { command: string } | { error: string } {
   if (typeof value !== "string") return { error: "must be a non-empty string" }
   const trimmed = value.trim()
   if (trimmed === "") return { error: "must be a non-empty string" }
+  if (trimmed.includes("\n") || trimmed.includes("\r")) return { error: "must not contain a newline" }
+  if (containsUnprintable(trimmed)) return { error: "must not contain control or formatting characters" }
   if (trimmed.startsWith("*") || trimmed.startsWith("?")) {
     return { error: `must start with a program name, not a wildcard (got "${trimmed}")` }
   }
-  if (trimmed.includes("\n") || trimmed.includes("\r")) return { error: "must not contain a newline" }
   return { command: trimmed }
+}
+
+const MAX_ALLOW_COMMANDS = 50
+const MAX_ALLOW_COMMAND_LENGTH = 200
+
+/**
+ * First words that are shells, interpreters or launchers: a single entry using any of them would
+ * defeat the worker shell allow-list (the program runs whatever its arguments name).
+ */
+const ALLOW_COMMAND_LAUNCHERS = new Set([
+  "bash", "sh", "zsh", "dash", "fish", "env", "xargs", "eval", "exec", "sudo", "su", "nohup", "time",
+  "python", "python3", "node", "deno", "bun", "perl", "ruby", "php", "lua",
+])
+
+function checkAllowCommand(value: unknown): { command: string } | { error: string } {
+  if (typeof value !== "string") return { error: "must be a non-empty string" }
+  for (const char of value) {
+    const code = char.charCodeAt(0)
+    if (code < 0x20 || code === 0x7f) return { error: "must not contain control characters (including tabs and newlines)" }
+  }
+  const checked = checkExtraCommand(value)
+  if ("error" in checked) return checked
+  const command = checked.command
+  if (command.length > MAX_ALLOW_COMMAND_LENGTH) {
+    return { error: `must be at most ${MAX_ALLOW_COMMAND_LENGTH} characters (got ${command.length})` }
+  }
+  const firstWord = command.split(/\s+/)[0] ?? ""
+  const program = firstWord.slice(firstWord.lastIndexOf("/") + 1)
+  if (ALLOW_COMMAND_LAUNCHERS.has(program)) {
+    return { error: `must start with a program that cannot run other programs, not a shell, interpreter or launcher ("${program}")` }
+  }
+  return { command }
 }
 
 export function parseModel(spec: unknown): ModelRef | string {
   if (typeof spec !== "string" || spec.trim() === "") return "must be a non-empty string like provider/model or provider/model#variant"
   const text = spec.trim()
+  if (containsUnprintable(text)) return "must not contain control or formatting characters"
   const hash = text.indexOf("#")
   const ref = hash === -1 ? text : text.slice(0, hash)
   const variant = hash === -1 ? undefined : text.slice(hash + 1)
@@ -146,8 +193,16 @@ export function parseOptions(options: unknown): ParseResult {
           continue
         }
         const value = input.overrides[key]
-        if (typeof value !== "string") errors.push(`overrides.${key} must be a string`)
-        else if (value.trim() !== "") overrides[key as Complexity] = value.trim()
+        if (typeof value !== "string") {
+          errors.push(`overrides.${key} must be a string`)
+        } else {
+          const trimmed = value.trim()
+          if (trimmed !== "" && containsUnprintable(trimmed, "\n\t")) {
+            errors.push(`overrides.${key} must not contain control or formatting characters`)
+          } else if (trimmed !== "") {
+            overrides[key as Complexity] = trimmed
+          }
+        }
       }
     }
   }
@@ -205,31 +260,47 @@ export function parseOptions(options: unknown): ParseResult {
     }
   }
 
-  let telemetry: TelemetryOptions = false
+  let allowCommands: string[] = []
+  if (input.allowCommands !== undefined) {
+    const value = input.allowCommands
+    if (!Array.isArray(value)) {
+      errors.push("allowCommands must be an array of command strings")
+    } else {
+      if (value.length > MAX_ALLOW_COMMANDS) {
+        errors.push(`allowCommands must have at most ${MAX_ALLOW_COMMANDS} entries (got ${value.length})`)
+      }
+      value.forEach((entry, index) => {
+        const checked = checkAllowCommand(entry)
+        if ("error" in checked) errors.push(`allowCommands[${index}] ${checked.error}`)
+        else allowCommands.push(checked.command)
+      })
+    }
+  }
+
+  // `true` or any valid object turns the debug log on. The object form (`{ "replies": ... }`) is how the log
+  // used to be enabled; `replies` is still accepted for compatibility but has no effect.
+  let telemetry = false
   if (input.telemetry !== undefined && input.telemetry !== false) {
     const value = input.telemetry
     if (value === true) {
-      telemetry = { replies: false }
+      telemetry = true
     } else if (!isRecord(value)) {
-      errors.push('telemetry must be true, false or an object like { "replies": true }')
+      errors.push("telemetry must be true or false")
     } else {
-      const telemetryConfig = { replies: false }
+      telemetry = true
       for (const key of Object.keys(value)) {
         if (!TELEMETRY_KEYS.includes(key)) {
-          errors.push(`telemetry.${key} is not a valid option (valid: ${TELEMETRY_KEYS.join(", ")})`)
+          errors.push(`telemetry.${key} is not a valid option (valid: ${TELEMETRY_KEYS.join(", ")}, which has no effect; use "telemetry": true)`)
           continue
         }
-        const setting = value[key]
-        if (typeof setting !== "boolean") errors.push("telemetry.replies must be true or false")
-        else telemetryConfig.replies = setting
+        if (typeof value[key] !== "boolean") errors.push("telemetry.replies must be true or false")
       }
-      telemetry = telemetryConfig
     }
   }
 
   if (errors.length > 0) return { ok: false, errors }
   const complete = models as Record<Complexity, ModelRef>
-  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, remote, overrides, orchestratorRemote, telemetry } }
+  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, remote, overrides, orchestratorRemote, allowCommands, telemetry } }
 }
 
 export interface AvailableModel {

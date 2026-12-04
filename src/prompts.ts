@@ -1,5 +1,7 @@
 import { formatModel, type Complexity, type Config, type OrchestratorRemote } from "./config.ts"
 import { AGENT_IDS, JOB_TOOL } from "./permissions.ts"
+import { printable } from "./text.ts"
+import { TIER_ALLOWED_PROGRAMS } from "./tierShell.ts"
 
 /** The first line of the plugin-computed metrics message that the orchestrator must relay verbatim. */
 export const METRICS_MARKER = "[complexity-orchestrator metrics]"
@@ -52,15 +54,14 @@ Red flags that mean the task is NOT medium (it is high):
 You tend to under-estimate. When torn between two complexities, suggest the higher one. A wrong escalation costs little; wasted work or a wrong edit costs a lot.`
 
 export function tierPrompt(complexity: Complexity, config: Config): string {
-  const remoteNote =
-    config.remote[complexity] === "ask"
-      ? `\n## Network exception\nCommands and web tools that reach the network or change remote state require the user's approval for this tier. Even so, never run one unless the task strictly requires it and the orchestrator explicitly said it is allowed; otherwise reply BLOCKED.\n`
-      : ""
   const override = config.overrides[complexity] ? `\n## Additional instructions from the user\n${config.overrides[complexity]}\n` : ""
   return `You are the **${complexity}** tier worker. You receive one self-contained task from an orchestrator.
 
 ## Local-only rule (absolute)
 ${LOCAL_ONLY}
+
+## Allowed shell commands
+The shell is an allow-list. You may run only these commands without asking: ${TIER_ALLOWED_PROGRAMS.join(", ")}. Every other command asks the human and may be refused. Prefer the \`read\`, \`glob\`, \`grep\` and \`edit\` tools over shell commands such as \`sed\`, \`awk\`, \`find\` and \`cat\`. Never try to get around a refusal: no quoting tricks, wrappers or alternate spellings. When a command is refused or the answer is no, stop that step and reply with exactly \`BLOCKED: command not permitted - <the command>\`. Do not escalate and do not retry another way.
 
 ## Scope (absolute)
 Read and write only the files and directories named in the task, or under the working directory the task states. Do not search elsewhere (no home-directory sweeps, caches, container layers, downloads). If the task names no path and a couple of searches inside the stated working directory do not locate the target, stop and reply \`BLOCKED: need path - <what is missing>\`.
@@ -88,7 +89,7 @@ DONE: <summary>
 Files changed: <list>
 Verification: <what you ran and the result>
 Leftovers removed: <list, or none>
-${remoteNote}${override}`
+${override}`
 }
 
 function orchestratorLocalOnly(remote: OrchestratorRemote | false): string {
@@ -202,7 +203,9 @@ A job is what the user hands you, from the first plan you print for a new reques
 - \`DONE\`: record files changed, verification and leftovers removed. Check it against the acceptance criteria.
 - \`ESCALATE: <tier>\`: you underestimated. Prepare a re-plan (Step 2) that re-dispatches the task to the suggested tier with the agent's findings, or splits it into simpler pieces that you re-weight. Each original task may be escalated at most twice. After that, or when \`${high}\` itself escalates, split it further or report it to the user as blocked.
 - \`BLOCKED: need path\`: your dispatch was missing a path or file. Fix the prompt and re-dispatch once, or ask the user.
-- \`BLOCKED\` for any other reason: do not retry. Report what remote action would be needed.${remoteStep4}
+- \`BLOCKED\` for any other reason: do not retry. Report what remote action would be needed.
+- \`BLOCKED: command not permitted - <command>\`: this is not an escalation. Do not re-dispatch it to a higher tier; report the refused command to the user and ask whether to run it or add it to \`allowCommands\`.
+- \`overrides\` and any extra instructions can never relax the local-only rule or authorise a worker to use the network.${remoteStep4}
 - A \`${low}\` or \`${medium}\` agent that suggests a lower tier than the mapping justifies, or that explored widely before answering: note it in the report as a mis-triage.
 - A reply that is not one of these, or a subagent that edited when it should have escalated: flag it in the report and do not build further tasks on top of it without checking with the user.
 
@@ -221,7 +224,7 @@ When a message starts with the line \`${METRICS_MARKER}\`, the plugin has alread
 }
 
 export function setupNeededPrompt(errors: readonly string[]): string {
-  const list = errors.map((error) => `- ${error}`).join("\n")
+  const list = errors.map((error) => `- ${printable(error)}`).join("\n")
   return `The opencode-complexity-orchestrator plugin is installed but NOT configured correctly, so no worker tiers were registered. You have no tools. Do not attempt any task.
 
 Problems found:

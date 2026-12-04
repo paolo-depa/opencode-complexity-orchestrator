@@ -3,15 +3,14 @@ import assert from "node:assert/strict"
 import type { Plugin } from "@opencode/plugin"
 import {
   collectSetup,
-  fromChildCreated,
-  fromDispatch,
   fromFailure,
   fromPermissionAsked,
   watchTelemetry,
 } from "../../../src/telemetry/collect.ts"
-import type { ChildCreated } from "../../../src/metrics/events.ts"
-import type { Dispatch } from "../../../src/metrics/types.ts"
-import type { NewTelemetryRecord, RecordSink, TelemetryOptions } from "../../../src/telemetry/types.ts"
+import { createRingSink } from "../../../src/telemetry/log.ts"
+import { renderDebug } from "../../../src/telemetry/render.ts"
+import type { StoragePort, StoredValue } from "../../../src/metrics/types.ts"
+import type { NewTelemetryRecord, RecordSink } from "../../../src/telemetry/types.ts"
 
 // ---- Type-level assertion -----------------------------------------------------------------------------------
 
@@ -24,26 +23,6 @@ const _check: (
 ) => Promise<void> = watchTelemetry
 
 // ---- Helpers ------------------------------------------------------------------------------------------------
-
-const ZERO_TOKENS = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 }
-
-function dispatch(overrides: Partial<Dispatch> & { outcome: Dispatch["outcome"] }): Dispatch {
-  return {
-    childID: "child-1",
-    parentID: "parent-1",
-    tier: "medium",
-    created: 1,
-    running: false,
-    tokens: ZERO_TOKENS,
-    cost: undefined,
-    price: "free",
-    ...overrides,
-  }
-}
-
-function child(overrides: Partial<ChildCreated> = {}): ChildCreated {
-  return { parentID: "parent-1", childID: "child-1", tier: "low", created: 1, ...overrides }
-}
 
 function event(type: string, data: unknown, created = 1): unknown {
   return { id: `evt-${created}-${type}`, created, type, data }
@@ -171,98 +150,6 @@ test("collectSetup keeps at most 20 option keys", () => {
   }
 })
 
-// ---- fromChildCreated ---------------------------------------------------------------------------------------
-
-test("fromChildCreated builds a dispatch record with model and job", () => {
-  const record = fromChildCreated(child({ parentID: "p", childID: "c", tier: "high" }), "acme/model", 4)
-  assert.deepEqual(record, {
-    kind: "dispatch",
-    parentID: "p",
-    childID: "c",
-    tier: "high",
-    model: "acme/model",
-    job: 4,
-  })
-})
-
-test("fromChildCreated omits unknown model and job", () => {
-  const record = fromChildCreated(child(), undefined, undefined)
-  assert.deepEqual(record, { kind: "dispatch", parentID: "parent-1", childID: "child-1", tier: "low" })
-})
-
-// ---- fromDispatch -------------------------------------------------------------------------------------------
-
-const repliesOn: TelemetryOptions = { replies: true }
-const repliesOff: TelemetryOptions = { replies: false }
-
-test("fromDispatch never attaches replyHead for done, even with replies on", () => {
-  const record = fromDispatch(dispatch({ outcome: "done" }), "finished!", repliesOn)
-  assert.equal(record.kind, "outcome")
-  if (record.kind !== "outcome") return
-  assert.equal(record.outcome, "done")
-  assert.ok(!("replyHead" in record))
-})
-
-test("fromDispatch never attaches replyHead for failed, even with replies on, and keeps the failure", () => {
-  const record = fromDispatch(
-    dispatch({ outcome: "failed", failure: "provider" }),
-    "failed text",
-    repliesOn,
-    500,
-  )
-  assert.equal(record.kind, "outcome")
-  if (record.kind !== "outcome") return
-  assert.equal(record.outcome, "failed")
-  assert.equal(record.failure, "provider")
-  assert.equal(record.status, 500)
-  assert.ok(!("replyHead" in record))
-})
-
-test("fromDispatch attaches a whitespace-collapsed, trimmed replyHead for escalated", () => {
-  const record = fromDispatch(
-    dispatch({ outcome: "escalated" }),
-    "  alpha   beta\n\tgamma  ",
-    repliesOn,
-  )
-  assert.equal(record.kind, "outcome")
-  if (record.kind !== "outcome") return
-  assert.equal(record.replyHead, "alpha beta gamma")
-})
-
-test("fromDispatch attaches replyHead for blocked and truncates it to 200 characters", () => {
-  const long = `  ${"word  ".repeat(100)}  `
-  const record = fromDispatch(dispatch({ outcome: "blocked" }), long, repliesOn)
-  assert.equal(record.kind, "outcome")
-  if (record.kind !== "outcome") return
-  assert.equal(record.replyHead?.length, 200)
-  assert.ok(record.replyHead?.startsWith("word word word") === true)
-  assert.ok(record.replyHead?.includes("\n") === false)
-})
-
-test("fromDispatch omits replyHead when replies are off or telemetry is false", () => {
-  for (const options of [repliesOff, false] as TelemetryOptions[]) {
-    const record = fromDispatch(dispatch({ outcome: "escalated" }), "escalating", options)
-    assert.equal(record.kind, "outcome")
-    if (record.kind !== "outcome") return
-    assert.ok(!("replyHead" in record), `no replyHead for options ${JSON.stringify(options)}`)
-  }
-})
-
-test("fromDispatch omits replyHead when there is no reply text", () => {
-  const record = fromDispatch(dispatch({ outcome: "escalated" }), undefined, repliesOn)
-  assert.equal(record.kind, "outcome")
-  if (record.kind !== "outcome") return
-  assert.ok(!("replyHead" in record))
-})
-
-test("fromDispatch records a tier and omits unknown status", () => {
-  const record = fromDispatch(dispatch({ outcome: "done", tier: "low" }), undefined, false, Number.NaN)
-  assert.equal(record.kind, "outcome")
-  if (record.kind !== "outcome") return
-  assert.equal(record.tier, "low")
-  assert.ok(!("status" in record))
-})
-
 // ---- fromPermissionAsked ------------------------------------------------------------------------------------
 
 test("fromPermissionAsked maps every built-in action class", () => {
@@ -284,14 +171,11 @@ test("fromPermissionAsked maps every built-in action class", () => {
   }
 })
 
-test("fromPermissionAsked uses a custom classify override and carries the effect", () => {
-  const record = fromPermissionAsked(
-    { sessionID: "s", action: "shell", effect: "deny" },
-    (action) => `custom:${action}`,
-  )
+test("fromPermissionAsked carries the effect", () => {
+  const record = fromPermissionAsked({ sessionID: "s", action: "shell", effect: "deny" })
   assert.equal(record.kind, "permission")
   if (record.kind !== "permission") return
-  assert.equal(record.ruleClass, "custom:shell")
+  assert.equal(record.ruleClass, "shell")
   assert.equal(record.effect, "deny")
 })
 
@@ -305,6 +189,81 @@ test("fromPermissionAsked never records resources", () => {
   const record = fromPermissionAsked(input)
   assert.ok(!("resources" in record))
   assert.ok(!JSON.stringify(record).includes("SECRET-RESOURCE"))
+})
+
+test("a shell ask stores only the first word of the command as program", () => {
+  const record = fromPermissionAsked({
+    sessionID: "s",
+    action: "shell",
+    effect: "ask",
+    resources: ["npm install --token=SECRETMARKER"],
+  })
+  assert.equal(record.kind, "permission")
+  if (record.kind !== "permission") return
+  assert.equal(record.program, "npm")
+  const serialized = JSON.stringify(record)
+  for (const marker of ["SECRETMARKER", "install", "--token"]) {
+    assert.ok(!serialized.includes(marker), `must not store ${marker}: ${serialized}`)
+  }
+})
+
+test("a shell ask normalises a program that is not a plain name to other", () => {
+  const cases: Array<[string, string]> = [
+    ["/usr/bin/curl x", "other"],
+    ["FOO=bar ls", "other"],
+    ["we/ird arg", "other"],
+    ["a".repeat(33), "other"],
+    ["a;b c", "other"],
+    ["", "other"],
+    ["   ", "other"],
+  ]
+  for (const [command, expected] of cases) {
+    const record = fromPermissionAsked({ sessionID: "s", action: "shell", effect: "ask", resources: [command] })
+    assert.equal(record.kind, "permission")
+    if (record.kind !== "permission") return
+    assert.equal(record.program, expected, `command ${JSON.stringify(command)}`)
+  }
+})
+
+test("a shell ask with no command stores other", () => {
+  const record = fromPermissionAsked({ sessionID: "s", action: "shell", effect: "ask" })
+  assert.equal(record.kind, "permission")
+  if (record.kind !== "permission") return
+  assert.equal(record.program, "other")
+})
+
+test("non-shell actions carry neither program nor tier", () => {
+  for (const action of ["read", "edit", "webfetch", "websearch", "subagent", "complexity_job", "other"]) {
+    const record = fromPermissionAsked({ sessionID: "s", agent: "complexity-high", action, effect: "ask", resources: ["npm install"] })
+    assert.equal(record.kind, "permission")
+    if (record.kind !== "permission") return
+    assert.ok(!("program" in record), `${action} must not have program`)
+    assert.ok(!("tier" in record), `${action} must not have tier`)
+  }
+})
+
+test("a shell ask derives the tier from the agent when known", () => {
+  const mapping: Array<[string, "low" | "medium" | "high"]> = [
+    ["complexity-low", "low"],
+    ["complexity-medium", "medium"],
+    ["complexity-high", "high"],
+    ["tier-low", "low"],
+  ]
+  for (const [agent, tier] of mapping) {
+    const record = fromPermissionAsked({ sessionID: "s", agent, action: "shell", effect: "ask", resources: ["npm test"] })
+    assert.equal(record.kind, "permission")
+    if (record.kind !== "permission") return
+    assert.equal(record.tier, tier, `agent ${agent}`)
+  }
+})
+
+test("a shell ask omits the tier when the agent is absent or not a worker", () => {
+  for (const agent of [undefined, "build", "complexity-bogus"]) {
+    const record = fromPermissionAsked({ sessionID: "s", agent, action: "shell", effect: "ask", resources: ["npm test"] })
+    assert.equal(record.kind, "permission")
+    if (record.kind !== "permission") return
+    assert.ok(!("tier" in record), `agent ${String(agent)} must not have tier`)
+  }
 })
 
 // ---- fromFailure --------------------------------------------------------------------------------------------
@@ -553,30 +512,76 @@ test("a synchronous subscribe throw is retried with backoff", async () => {
 
 // ---- Privacy ------------------------------------------------------------------------------------------------
 
-test("no record kind leaks marker strings from unexpected input places", () => {
-  const markers = ["SECRET-PROMPT-TEXT", "SECRET-RESOURCE", "SECRET-MESSAGE", "SECRET-REPLY"]
+/** Minimal in-memory StoragePort that also exposes everything it stored, for leak scanning. */
+function memoryPort(): StoragePort & { dump(): string } {
+  const data = new Map<string, StoredValue>()
+  return {
+    async get(key) {
+      return data.get(key)
+    },
+    async set(key, value) {
+      data.set(key, value)
+    },
+    async remove(key) {
+      data.delete(key)
+    },
+    async scan(options) {
+      const keys = [...data.keys()].filter((key) => key.startsWith(options.prefix)).sort()
+      return { entries: keys.map((key) => ({ key, value: data.get(key) as StoredValue })) }
+    },
+    dump() {
+      return JSON.stringify([...data.entries()])
+    },
+  }
+}
 
+test("markers in every field of every record kind, and unlisted fields, never reach storage or the rendered log", async () => {
+  const markers = [
+    "SECRET-PROMPT-TEXT",
+    "SECRET-RESOURCE",
+    "SECRET-MESSAGE",
+    "SECRET-REPLY",
+    "SECRET-EXTRA",
+    "SECRET-PROTO",
+    "SECRET-CTOR",
+    "SECRET-COMMAND-ARGS",
+    "SECRET-FIRSTWORD",
+  ]
+  // Fields no record kind lists. They are attached as own properties (a `__proto__` key via JSON.parse, which
+  // creates a real own property instead of setting the prototype).
+  const unlisted = JSON.parse(
+    '{"replyHead":"SECRET-REPLY","resources":["SECRET-RESOURCE"],"message":"SECRET-MESSAGE",' +
+      '"prompt":"SECRET-PROMPT-TEXT","extra":{"deep":"SECRET-EXTRA"},' +
+      '"__proto__":{"polluted":"SECRET-PROTO"},"constructor":{"prototype":{"polluted":"SECRET-CTOR"}}}',
+  ) as object
+
+  // Allowlisted slots (ids, enums, counts) legitimately hold their values, so they carry no markers here; what
+  // must vanish is everything the allowlist does not name, including values the builders reduce to a key/class.
   const records: NewTelemetryRecord[] = [
     // Option error values must be dropped to their key.
     collectSetup({
       buildId: "b",
       version: "v",
-      optionErrors: [`models.low: "SECRET-PROMPT-TEXT" is not provider/model`],
+      optionErrors: [`models.low: "SECRET-PROMPT-TEXT" is not provider/model`, `unknown option "SECRET-EXTRA"`],
       unknownModels: [],
       rules: { low: 1, medium: 2, high: 3 },
     }),
-    // The agent is not part of a dispatch record.
-    fromChildCreated(child({ agent: "SECRET-PROMPT-TEXT" }), "acme/model", 1),
-    // Reply text with replies off must not be kept.
-    fromDispatch(dispatch({ outcome: "escalated" }), "SECRET-REPLY", false),
-    // Reply text for done is never kept even with replies on.
-    fromDispatch(dispatch({ outcome: "done" }), "SECRET-REPLY", { replies: true }),
-    // Permission resources must not be kept.
+    // A valid first word survives as `program`, but the arguments (and anything after) are dropped.
     fromPermissionAsked({
       sessionID: "s",
+      agent: "complexity-low",
       action: "shell",
       effect: "ask",
-      ...({ resources: ["SECRET-RESOURCE"] } as object),
+      ...(unlisted as object),
+      resources: ["npm install --token=SECRET-COMMAND-ARGS"],
+    } as Parameters<typeof fromPermissionAsked>[0]),
+    // A first word that is not a plain program name is normalised away, marker and all.
+    fromPermissionAsked({
+      sessionID: "s",
+      agent: "complexity-high",
+      action: "shell",
+      effect: "ask",
+      resources: ["SECRET-FIRSTWORD/x arg"],
     } as Parameters<typeof fromPermissionAsked>[0]),
     // Error messages and response bodies must not be kept.
     fromFailure({
@@ -584,12 +589,54 @@ test("no record kind leaks marker strings from unexpected input places", () => {
       phase: "step",
       error: { type: "ProviderError", ...({ message: "SECRET-MESSAGE", response: { body: "SECRET-MESSAGE" } } as object) },
     }),
+    fromFailure({
+      sessionID: "s",
+      phase: "retry",
+      attempt: 2,
+      error: { type: "ProviderError", status: 429, ...(unlisted as object) },
+    }),
   ]
 
+  // The builders alone already drop the markers.
   for (const record of records) {
     const serialized = JSON.stringify(record)
     for (const marker of markers) {
       assert.ok(!serialized.includes(marker), `${record.kind} record leaked ${marker}: ${serialized}`)
     }
   }
+
+  // Raw records with the unlisted fields bolted on go straight at the sink, which must re-sanitize: this is the
+  // last line of defence if a producer ever forwards an unfiltered event.
+  const hostile: unknown[] = [
+    { kind: "setup", buildId: "b", version: "v", optionErrors: [], unknownModels: [], rules: { low: 1, medium: 2, high: 3 }, ...unlisted },
+    { kind: "permission", sessionID: "s", agent: "a", action: "shell", ruleClass: "shell", effect: "ask", program: "SECRET-FIRSTWORD/x", tier: "low", ...unlisted },
+    { kind: "failure", sessionID: "s", phase: "step", errorClass: "ProviderError", status: 500, attempt: 1, ...unlisted },
+    // Kinds that no longer exist are dropped whole, whatever they carry.
+    { kind: "dispatch", parentID: "SECRET-PROMPT-TEXT", childID: "c", tier: "low", ...unlisted },
+    { kind: "outcome", childID: "c", tier: "low", outcome: "escalated", replyHead: "SECRET-REPLY", ...unlisted },
+    { kind: "__proto__", ...unlisted },
+  ]
+
+  const port = memoryPort()
+  const sink = createRingSink(port, { now: () => 1000 }, true, 50)
+  for (const record of records) sink.write(record)
+  for (const record of hostile) sink.write(record as NewTelemetryRecord)
+
+  const read = await sink.read()
+  assert.equal(read.length, records.length + 3, "the three removed/unknown kinds are not stored")
+  assert.deepEqual(
+    read.map((record) => record.kind).filter((kind) => kind !== "setup" && kind !== "permission" && kind !== "failure"),
+    [],
+  )
+
+  const rendered = renderDebug(read)
+  const stored = port.dump()
+  const everything = [stored, JSON.stringify(read), rendered]
+  for (const text of everything) {
+    for (const marker of markers) assert.ok(!text.includes(marker), `leaked ${marker}: ${text}`)
+    for (const field of ["replyHead", "resources", "polluted", "prompt", "extra"]) {
+      assert.ok(!text.includes(field), `unlisted field ${field} leaked: ${text}`)
+    }
+  }
+  assert.equal(({} as { polluted?: unknown }).polluted, undefined)
 })

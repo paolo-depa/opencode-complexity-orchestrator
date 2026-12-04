@@ -6,7 +6,6 @@ import { createMetrics, parseScope } from "../../../src/metrics/service.ts"
 import type {
   ChildInfo,
   ChildRef,
-  Clock,
   ModelKey,
   OrchestratorStep,
   Price,

@@ -9,6 +9,11 @@ import type { Rule } from "../../src/permissions.ts"
  *    (`git status *` matches `git status` and `git status -s`)
  *  - for compound commands each sub-command is checked; any deny denies the whole command,
  *    otherwise any ask asks, otherwise it is allowed
+ *  - BACKSLASHES ARE NORMALIZED TO FORWARD SLASHES, in the pattern AND in the resource, before
+ *    matching (verified live on host 2.4.3 and in the docs). A backslash therefore can not be
+ *    matched as a distinct character: pattern `*\*` means "contains a slash", and the resource
+ *    `rm .\./x` that bash runs as `rm ../x` is matched as `rm ././x`. This resolver only models
+ *    TEXT rules: directory inference and the `external_directory` action are not modelled.
  *
  * `resolveCommand` APPROXIMATES OpenCode's real shell scanner (quote-aware splitting on
  * `&&`, `||`, `;`, `|`, `&`, newlines and extraction of `$(...)` / backtick substitutions). The real
@@ -17,12 +22,17 @@ import type { Rule } from "../../src/permissions.ts"
 
 export type Effect = Rule["effect"]
 
+/** What the host does to every pattern and resource before matching: `\` becomes `/`. */
+export function hostText(text: string): string {
+  return text.replaceAll("\\", "/")
+}
+
 const regexCache = new Map<string, RegExp>()
 
 function globToRegExp(pattern: string): RegExp {
   let regex = regexCache.get(pattern)
   if (!regex) {
-    const source = [...pattern].map((char) => (char === "*" ? "[\\s\\S]*" : char === "?" ? "[\\s\\S]" : char.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&"))).join("")
+    const source = [...hostText(pattern)].map((char) => (char === "*" ? "[\\s\\S]*" : char === "?" ? "[\\s\\S]" : char.replace(/[.+^${}()|[\]\\\/-]/g, "\\$&"))).join("")
     regex = new RegExp(`^${source}$`)
     regexCache.set(pattern, regex)
   }
@@ -31,7 +41,7 @@ function globToRegExp(pattern: string): RegExp {
 
 /** Whether a glob pattern matches the whole value. */
 export function matches(pattern: string, value: string): boolean {
-  return globToRegExp(pattern).test(value)
+  return globToRegExp(pattern).test(hostText(value))
 }
 
 function matchesResource(action: string, pattern: string, value: string): boolean {
@@ -85,7 +95,8 @@ export function subCommands(command: string): string[] {
       current += char
       continue
     }
-    if (char === "$" && next === "(") {
+    // `$(...)`, `<(...)` and `>(...)` all contain a command body; the body is checked too.
+    if ((char === "$" || char === "<" || char === ">") && next === "(") {
       const end = closingParen(command, i + 2)
       const stop = end === -1 ? command.length : end
       found.push(...subCommands(command.slice(i + 2, stop)))
@@ -133,4 +144,15 @@ export function resolveCommand(rules: readonly Rule[], command: string): Effect 
   if (effects.includes("deny")) return "deny"
   if (effects.includes("ask")) return "ask"
   return "allow"
+}
+
+/**
+ * Resolves the WHOLE command text as one shell resource, without splitting compound commands or
+ * extracting substitutions. This models a host that does not decompose the command line
+ * (assumption N in the design note) and is how the tests prove which text guards are mandatory:
+ * an allow-list built from prefix patterns is only safe under splitting, so the always-emitted
+ * shape guards must keep a dangerous command from resolving to "allow" here too.
+ */
+export function resolveWhole(rules: readonly Rule[], command: string): Effect {
+  return resolve(rules, "shell", command.trim())
 }

@@ -92,14 +92,6 @@ const META_KEY = "telemetry:meta"
 
 // ---- Record builders ----------------------------------------------------------------------------------------
 
-function dispatch(overrides: Partial<NewTelemetryRecord> = {}): NewTelemetryRecord {
-  return { kind: "dispatch", parentID: "ses_parent", childID: "ses_child", tier: "low", ...overrides } as NewTelemetryRecord
-}
-
-function outcome(overrides: Partial<NewTelemetryRecord> = {}): NewTelemetryRecord {
-  return { kind: "outcome", childID: "ses_child", tier: "medium", outcome: "done", ...overrides } as NewTelemetryRecord
-}
-
 function setupRecord(overrides: Record<string, unknown> = {}): NewTelemetryRecord {
   return {
     kind: "setup",
@@ -139,11 +131,11 @@ function flush(): Promise<void> {
 
 // ---- Off means off ------------------------------------------------------------------------------------------
 
-test("options === false: write and read never touch the port", async () => {
+test("disabled sink: write and read never touch the port", async () => {
   const port = new FakePort()
   const sink = createRingSink(port, fakeClock(), false, 5)
 
-  sink.write(dispatch())
+  sink.write(permission())
   const records = await sink.read()
 
   assert.deepEqual(records, [])
@@ -155,14 +147,14 @@ test("options === false: write and read never touch the port", async () => {
 test("records are stored in order with at from the clock and increasing seq", async () => {
   const port = new FakePort()
   const clock = fakeClock(1000)
-  const sink = createRingSink(port, clock, { replies: false }, 10)
+  const sink = createRingSink(port, clock, true, 10)
 
   clock.set(1000)
-  sink.write(dispatch())
+  sink.write(permission())
   clock.set(2500)
-  sink.write(dispatch())
+  sink.write(permission())
   clock.set(4000)
-  sink.write(dispatch())
+  sink.write(permission())
 
   const records = await sink.read()
   assert.equal(records.length, 3)
@@ -180,9 +172,9 @@ test("records are stored in order with at from the clock and increasing seq", as
 
 test("the cap keeps the newest records and removes the oldest keys", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 5)
+  const sink = createRingSink(port, fakeClock(), true, 5)
 
-  for (let i = 0; i < 7; i += 1) sink.write(dispatch())
+  for (let i = 0; i < 7; i += 1) sink.write(permission())
 
   const records = await sink.read()
   assert.deepEqual(
@@ -197,8 +189,8 @@ test("the cap keeps the newest records and removes the oldest keys", async () =>
 
 test("read without a limit returns at most cap records", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 3)
-  for (let i = 0; i < 5; i += 1) sink.write(dispatch())
+  const sink = createRingSink(port, fakeClock(), true, 3)
+  for (let i = 0; i < 5; i += 1) sink.write(permission())
 
   const records = await sink.read()
   assert.deepEqual(
@@ -211,8 +203,8 @@ test("read without a limit returns at most cap records", async () => {
 
 test("read(limit) returns the newest limit records, oldest first", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 10)
-  for (let i = 0; i < 5; i += 1) sink.write(dispatch())
+  const sink = createRingSink(port, fakeClock(), true, 10)
+  for (let i = 0; i < 5; i += 1) sink.write(permission())
 
   const records = await sink.read(2)
   assert.deepEqual(
@@ -221,41 +213,20 @@ test("read(limit) returns the newest limit records, oldest first", async () => {
   )
 })
 
-// ---- replyHead and the replies option -----------------------------------------------------------------------
-
-test("replyHead is dropped when replies is false", async () => {
-  const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 10)
-  sink.write(outcome({ replyHead: "the child answer" }))
-  await sink.read()
-
-  const stored = storedObject(port.raw(recordKey(0)))
-  assert.equal("replyHead" in stored, false)
-})
-
-test("replyHead is kept and truncated to 200 chars when replies is true", async () => {
-  const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: true }, 10)
-  sink.write(outcome({ replyHead: "r".repeat(300) }))
-  await sink.read()
-
-  const stored = storedObject(port.raw(recordKey(0)))
-  assert.equal(typeof stored.replyHead, "string")
-  assert.equal((stored.replyHead as string).length, 200)
-})
-
 // ---- Unknown fields are dropped -----------------------------------------------------------------------------
 
 test("unknown fields such as prompt and command never reach storage", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: true }, 10)
+  const sink = createRingSink(port, fakeClock(), true, 10)
   const leaky = {
-    kind: "dispatch",
-    parentID: "p",
-    childID: "c",
-    tier: "low",
+    kind: "permission",
+    sessionID: "p",
+    action: "shell",
+    ruleClass: "shell",
+    effect: "ask",
     prompt: "SECRET PROMPT",
     command: "rm -rf /",
+    replyHead: "SECRET REPLY",
   } as unknown as NewTelemetryRecord
   sink.write(leaky)
   await sink.read()
@@ -263,26 +234,26 @@ test("unknown fields such as prompt and command never reach storage", async () =
   const stored = storedObject(port.raw(recordKey(0)))
   assert.equal("prompt" in stored, false)
   assert.equal("command" in stored, false)
-  assert.equal(stored.parentID, "p")
-  assert.equal(stored.childID, "c")
-  assert.equal(stored.tier, "low")
+  assert.equal("replyHead" in stored, false)
+  assert.equal(stored.sessionID, "p")
+  assert.equal(stored.action, "shell")
 })
 
 // ---- Truncation ---------------------------------------------------------------------------------------------
 
 test("long strings are truncated to 200 characters", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 10)
-  sink.write(dispatch({ parentID: "p".repeat(500) } as Partial<NewTelemetryRecord>))
+  const sink = createRingSink(port, fakeClock(), true, 10)
+  sink.write(permission({ sessionID: "p".repeat(500) }))
   await sink.read()
 
   const stored = storedObject(port.raw(recordKey(0)))
-  assert.equal((stored.parentID as string).length, 200)
+  assert.equal((stored.sessionID as string).length, 200)
 })
 
 test("long lists keep at most 20 entries of at most 120 characters", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 10)
+  const sink = createRingSink(port, fakeClock(), true, 10)
   const optionErrors = Array.from({ length: 25 }, () => "e".repeat(300))
   sink.write(setupRecord({ optionErrors }))
   await sink.read()
@@ -301,9 +272,9 @@ test("long lists keep at most 20 entries of at most 120 characters", async () =>
 
 test("non-finite numbers are dropped, finite ones kept", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 10)
-  sink.write(outcome({ status: Number.POSITIVE_INFINITY }))
-  sink.write(outcome({ status: 500 }))
+  const sink = createRingSink(port, fakeClock(), true, 10)
+  sink.write(failure({ status: Number.POSITIVE_INFINITY }))
+  sink.write(failure({ status: 500 }))
   await sink.read()
 
   const dropped = storedObject(port.raw(recordKey(0)))
@@ -315,7 +286,7 @@ test("non-finite numbers are dropped, finite ones kept", async () => {
 
 test("non-finite rule values are dropped", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 10)
+  const sink = createRingSink(port, fakeClock(), true, 10)
   sink.write(setupRecord({ rules: { low: Number.NaN, medium: 2, high: Number.POSITIVE_INFINITY } }))
   await sink.read()
 
@@ -330,7 +301,7 @@ test("non-finite rule values are dropped", async () => {
 
 test("unknown kinds and non-objects are ignored silently", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 10)
+  const sink = createRingSink(port, fakeClock(), true, 10)
   const junk = [{ kind: "bogus" }, "a string", 42, null, [1, 2, 3]] as unknown as NewTelemetryRecord[]
   for (const item of junk) assert.doesNotThrow(() => sink.write(item))
 
@@ -340,27 +311,46 @@ test("unknown kinds and non-objects are ignored silently", async () => {
   assert.equal(port.has(META_KEY), false)
 })
 
+test("the removed dispatch and outcome kinds are ignored on write and on read", async () => {
+  const port = new FakePort()
+  // A log written by an older build may still hold such records; they are skipped, not rendered.
+  port.seed(recordKey(0), { kind: "dispatch", parentID: "p", childID: "c", tier: "low", at: 1, seq: 0 })
+  port.seed(recordKey(1), { kind: "outcome", childID: "c", tier: "low", outcome: "done", replyHead: "SECRET", at: 2, seq: 1 })
+  const sink = createRingSink(port, fakeClock(), true, 10)
+  sink.write({ kind: "dispatch", parentID: "p", childID: "c", tier: "low" } as unknown as NewTelemetryRecord)
+  sink.write({ kind: "outcome", childID: "c", tier: "low", outcome: "done" } as unknown as NewTelemetryRecord)
+  sink.write(permission())
+
+  const records = await sink.read()
+  assert.deepEqual(
+    records.map((record) => record.kind),
+    ["permission"],
+  )
+  assert.equal(port.has(recordKey(2)), true)
+  assert.equal(port.has(recordKey(3)), false)
+})
+
 // ---- Robustness ---------------------------------------------------------------------------------------------
 
 test("write never throws when the port fails, and writes work again after it recovers", async () => {
   const port = new FakePort()
   const clock = fakeClock(1000)
-  const sink = createRingSink(port, clock, { replies: false }, 5)
+  const sink = createRingSink(port, clock, true, 5)
 
   port.fail = true
   assert.doesNotThrow(() => {
-    sink.write(dispatch())
-    sink.write(outcome())
+    sink.write(permission())
+    sink.write(failure())
   })
   await flush() // let the failing writes run and be swallowed
 
   port.fail = false
   clock.set(2000)
-  sink.write(dispatch())
+  sink.write(permission())
 
   const records = await sink.read()
   assert.equal(records.length, 1)
-  assert.equal(records[0].kind, "dispatch")
+  assert.equal(records[0].kind, "permission")
   assert.equal(records[0].at, 2000)
 })
 
@@ -368,8 +358,8 @@ test("write never throws when the port fails, and writes work again after it rec
 
 test("fifty synchronous writes get fifty distinct increasing seqs", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 100)
-  for (let i = 0; i < 50; i += 1) sink.write(dispatch())
+  const sink = createRingSink(port, fakeClock(), true, 100)
+  for (let i = 0; i < 50; i += 1) sink.write(permission())
 
   const records = await sink.read()
   assert.equal(records.length, 50)
@@ -382,14 +372,14 @@ test("fifty synchronous writes get fifty distinct increasing seqs", async () => 
 test("a second sink on the same port continues the sequence", async () => {
   const port = new FakePort()
   const clock = fakeClock()
-  const first = createRingSink(port, clock, { replies: false }, 100)
-  first.write(dispatch())
-  first.write(dispatch())
-  first.write(dispatch())
+  const first = createRingSink(port, clock, true, 100)
+  first.write(permission())
+  first.write(permission())
+  first.write(permission())
   assert.equal((await first.read()).length, 3)
 
-  const second = createRingSink(port, clock, { replies: false }, 100)
-  second.write(dispatch())
+  const second = createRingSink(port, clock, true, 100)
+  second.write(permission())
 
   const records = await second.read()
   assert.deepEqual(
@@ -401,12 +391,12 @@ test("a second sink on the same port continues the sequence", async () => {
 test("malformed meta is recovered by scanning the stored record keys", async () => {
   const port = new FakePort()
   // Two records exist, with a gap, and the meta is garbage.
-  port.seed(recordKey(3), { kind: "dispatch", parentID: "p", childID: "c", tier: "low", at: 1, seq: 3 })
-  port.seed(recordKey(5), { kind: "dispatch", parentID: "p", childID: "c", tier: "low", at: 2, seq: 5 })
+  port.seed(recordKey(3), { kind: "permission", sessionID: "s", action: "shell", ruleClass: "shell", effect: "ask", at: 1, seq: 3 })
+  port.seed(recordKey(5), { kind: "permission", sessionID: "s", action: "shell", ruleClass: "shell", effect: "ask", at: 2, seq: 5 })
   port.seed(META_KEY, { next: "not a number", oldest: -1 })
 
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 100)
-  sink.write(dispatch())
+  const sink = createRingSink(port, fakeClock(), true, 100)
+  sink.write(permission())
 
   const records = await sink.read()
   assert.deepEqual(
@@ -419,18 +409,18 @@ test("malformed meta is recovered by scanning the stored record keys", async () 
 
 test("read waits for pending writes", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 10)
-  sink.write(dispatch()) // not awaited
+  const sink = createRingSink(port, fakeClock(), true, 10)
+  sink.write(permission()) // not awaited
   const records = await sink.read()
   assert.equal(records.length, 1)
-  assert.equal(records[0].kind, "dispatch")
+  assert.equal(records[0].kind, "permission")
 })
 
 // ---- Permissions and failures keep only allowlisted fields --------------------------------------------------
 
 test("permission and failure records keep only their allowlisted fields", async () => {
   const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), { replies: false }, 10)
+  const sink = createRingSink(port, fakeClock(), true, 10)
   sink.write(permission({ resource: "/etc/shadow" }))
   sink.write(failure({ message: "secret message" }))
   await sink.read()
@@ -446,4 +436,93 @@ test("permission and failure records keep only their allowlisted fields", async 
   assert.equal(fail.kind, "failure")
   assert.equal(fail.phase, "retry")
   assert.equal(fail.errorClass, "quota")
+})
+
+// ---- Permission program and tier are re-sanitized ----------------------------------------------------------
+
+test("valid program and tier fields are stored and read back", async () => {
+  const port = new FakePort()
+  const sink = createRingSink(port, fakeClock(), true, 10)
+  sink.write(permission({ action: "shell", program: "npm", tier: "medium" }))
+  const records = await sink.read()
+  assert.equal(records.length, 1)
+  assert.equal(records[0].kind, "permission")
+  if (records[0].kind === "permission") {
+    assert.equal(records[0].program, "npm")
+    assert.equal(records[0].tier, "medium")
+  }
+})
+
+test("an invalid program is normalised to other and an invalid tier is dropped on write", async () => {
+  const port = new FakePort()
+  const sink = createRingSink(port, fakeClock(), true, 10)
+  sink.write(permission({ action: "shell", program: "SECRET/nope", tier: "critical" }))
+  sink.write(permission({ action: "shell", program: "a".repeat(33), tier: 42 }))
+  sink.write(permission({ action: "shell", program: { secret: "x" } }))
+  await sink.read()
+
+  const first = storedObject(port.raw(recordKey(0)))
+  assert.equal(first.program, "other")
+  assert.equal("tier" in first, false)
+
+  const second = storedObject(port.raw(recordKey(1)))
+  assert.equal(second.program, "other")
+  assert.equal("tier" in second, false)
+
+  const third = storedObject(port.raw(recordKey(2)))
+  assert.equal(third.program, "other")
+})
+
+test("program and tier are dropped for non-shell actions on write", async () => {
+  const port = new FakePort()
+  const sink = createRingSink(port, fakeClock(), true, 10)
+  sink.write(permission({ action: "read", program: "npm", tier: "low" }))
+  await sink.read()
+
+  const stored = storedObject(port.raw(recordKey(0)))
+  assert.equal("program" in stored, false)
+  assert.equal("tier" in stored, false)
+})
+
+test("an invalid program or tier already in storage is normalised or dropped on read", async () => {
+  const port = new FakePort()
+  port.seed(recordKey(0), {
+    kind: "permission",
+    sessionID: "s",
+    action: "shell",
+    ruleClass: "shell",
+    effect: "ask",
+    program: "SECRET/injected",
+    tier: "bogus",
+    at: 1,
+    seq: 0,
+  })
+  port.seed(recordKey(1), {
+    kind: "permission",
+    sessionID: "s",
+    action: "read",
+    ruleClass: "read",
+    effect: "ask",
+    program: "npm",
+    tier: "low",
+    at: 2,
+    seq: 1,
+  })
+  const sink = createRingSink(port, fakeClock(), true, 10)
+  const records = await sink.read()
+  assert.equal(records.length, 2)
+
+  const shell = records[0]
+  assert.equal(shell.kind, "permission")
+  if (shell.kind === "permission") {
+    assert.equal(shell.program, "other")
+    assert.equal(shell.tier, undefined)
+  }
+
+  const read = records[1]
+  assert.equal(read.kind, "permission")
+  if (read.kind === "permission") {
+    assert.equal("program" in read, false)
+    assert.equal("tier" in read, false)
+  }
 })

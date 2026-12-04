@@ -1,7 +1,6 @@
 // Keeps the session-created subscription alive. The orchestrator dispatches every task as a child
 // session, and `session.created` is the only event that carries the child's `parentID`. This module
-// turns those events into `jobs.attach` calls (which open an unlabelled job when none is open) and
-// reports each attributed child to the caller.
+// turns those events into `jobs.attach` calls (which open an unlabelled job when none is open).
 //
 // The public event stream is volatile: it can end or overflow without an error, and it can throw while
 // being consumed. Events emitted during a disconnect are lost; a later reconciliation step covers those
@@ -10,23 +9,12 @@
 
 import type { Plugin } from "@opencode/plugin"
 import type { Jobs } from "./jobs.ts"
-import type { Tier } from "./types.ts"
 import { tierOfAgent } from "./classify.ts"
-
-/** A child session attributed to a parent by a `session.created` event. */
-export interface ChildCreated {
-  readonly parentID: string
-  readonly childID: string
-  readonly agent?: string
-  readonly tier: Tier
-  readonly created: number
-}
 
 /** Everything `watchEvents` needs from its host. */
 export interface WatchDeps {
   readonly jobs: Jobs
   readonly signal: AbortSignal
-  readonly onChild?: (c: ChildCreated) => void
   /** Test seam. Defaults to a setTimeout-based sleep that resolves early when the signal aborts. */
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   readonly backoff?: { readonly initialMs: number; readonly maxMs: number }
@@ -59,7 +47,7 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
  * Reads a `session.created` payload. Returns the attribution when the payload carries a string
  * `sessionID`, a string `parentID` and an agent that maps to a tier. Any other shape is ignored.
  */
-async function handleCreated(data: unknown, created: number, deps: WatchDeps): Promise<void> {
+async function handleCreated(data: unknown, deps: WatchDeps): Promise<void> {
   if (data === null || typeof data !== "object") return
   const record = data as { readonly sessionID?: unknown; readonly parentID?: unknown; readonly agent?: unknown }
 
@@ -72,7 +60,6 @@ async function handleCreated(data: unknown, created: number, deps: WatchDeps): P
   if (tier === undefined) return
 
   await deps.jobs.attach(parentID, sessionID)
-  deps.onChild?.({ parentID, childID: sessionID, agent, tier, created })
 }
 
 /**
@@ -100,7 +87,7 @@ export async function watchEvents(
         if (ev.type !== "session.created") continue
         handled += 1
         try {
-          await handleCreated(ev.data, ev.created, deps)
+          await handleCreated(ev.data, deps)
         } catch {
           // A handler failure must not tear down the subscription; keep going with the next event.
         }

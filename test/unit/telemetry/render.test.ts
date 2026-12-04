@@ -20,50 +20,15 @@ test("a setup record joins list fields and renders the rules", () => {
     seq: 7,
     buildId: "b1",
     version: "1.2.3",
-    optionErrors: ["replies", "remote"],
+    optionErrors: ["models.low", "remote"],
     unknownModels: ["acme/ghost"],
     rules: { low: 1, medium: 2, high: 3 },
   }
   assert.equal(
     renderDebug([record]),
     expected([
-      "00:00:00 #7 setup buildId=b1 version=1.2.3 optionErrors=replies,remote unknownModels=acme/ghost rules=low:1,medium:2,high:3",
+      "00:00:00 #7 setup buildId=b1 version=1.2.3 optionErrors=models.low,remote unknownModels=acme/ghost rules=low:1,medium:2,high:3",
     ]),
-  )
-})
-
-test("a dispatch record renders its fields in order", () => {
-  const record: TelemetryRecord = {
-    kind: "dispatch",
-    at: 3723000,
-    seq: 8,
-    parentID: "ses_p",
-    childID: "ses_c",
-    tier: "medium",
-    model: "acme/m1",
-    job: 2,
-  }
-  assert.equal(
-    renderDebug([record]),
-    expected(["01:02:03 #8 dispatch parentID=ses_p childID=ses_c tier=medium model=acme/m1 job=2"]),
-  )
-})
-
-test("an outcome record renders failure, status and reply", () => {
-  const record: TelemetryRecord = {
-    kind: "outcome",
-    at: 86399000,
-    seq: 9,
-    childID: "ses_c",
-    tier: "high",
-    outcome: "failed",
-    failure: "provider",
-    status: 500,
-    replyHead: "boom",
-  }
-  assert.equal(
-    renderDebug([record]),
-    expected(["23:59:59 #9 outcome childID=ses_c tier=high outcome=failed failure=provider status=500 replyHead=boom"]),
   )
 })
 
@@ -103,6 +68,24 @@ test("a failure record renders its fields", () => {
 
 // ---- Empty state ----------------------------------------------------------------------------------------
 
+test("a permission record renders program and tier when present", () => {
+  const record: TelemetryRecord = {
+    kind: "permission",
+    at: 0,
+    seq: 2,
+    sessionID: "ses_w",
+    action: "shell",
+    ruleClass: "shell",
+    effect: "ask",
+    program: "npm",
+    tier: "low",
+  }
+  assert.equal(
+    renderDebug([record]),
+    expected(["00:00:00 #2 permission sessionID=ses_w action=shell ruleClass=shell effect=ask program=npm tier=low"]),
+  )
+})
+
 test("an empty list returns the debug empty-state text from renderNotFound", () => {
   assert.equal(renderDebug([]), EMPTY)
   assert.equal(renderDebug([]), renderNotFound({ kind: "debug" }))
@@ -111,16 +94,12 @@ test("an empty list returns the debug empty-state text from renderNotFound", () 
 // ---- Undefined fields ------------------------------------------------------------------------------------
 
 test("undefined optional fields are omitted", () => {
-  const dispatch: TelemetryRecord = { kind: "dispatch", at: 0, seq: 1, parentID: "p", childID: "c", tier: "low" }
-  const line = renderDebug([dispatch]).split("\n").find((l) => l.startsWith("00:00:00 #1 dispatch"))
-  assert.equal(line, "00:00:00 #1 dispatch parentID=p childID=c tier=low")
-  assert.ok(!line?.includes("model="))
-  assert.ok(!line?.includes("job="))
-
-  const outcome: TelemetryRecord = { kind: "outcome", at: 0, seq: 2, childID: "c", tier: "low", outcome: "done" }
-  assert.ok(!renderDebug([outcome]).includes("failure="))
-  assert.ok(!renderDebug([outcome]).includes("status="))
-  assert.ok(!renderDebug([outcome]).includes("replyHead="))
+  const permission: TelemetryRecord = { kind: "permission", at: 0, seq: 1, sessionID: "s", action: "shell", ruleClass: "shell", effect: "ask" }
+  const line = renderDebug([permission]).split("\n").find((l) => l.startsWith("00:00:00 #1 permission"))
+  assert.equal(line, "00:00:00 #1 permission sessionID=s action=shell ruleClass=shell effect=ask")
+  assert.ok(!line?.includes("agent="))
+  assert.ok(!line?.includes("program="))
+  assert.ok(!line?.includes("tier="))
 
   const failure: TelemetryRecord = { kind: "failure", at: 0, seq: 3, sessionID: "s", phase: "step", errorClass: "other" }
   assert.ok(!renderDebug([failure]).includes("status="))
@@ -129,64 +108,41 @@ test("undefined optional fields are omitted", () => {
 
 // ---- Quoting, truncation and backtick replacement --------------------------------------------------------
 
-test("a value with spaces is quoted and backticks become apostrophes", () => {
+const PERMISSION_PREFIX = "00:00:00 #1 permission"
+
+function permissionLine(agent: string): string | undefined {
   const record: TelemetryRecord = {
-    kind: "outcome",
+    kind: "permission",
     at: 0,
     seq: 1,
-    childID: "c",
-    tier: "low",
-    outcome: "done",
-    replyHead: "hello `world` here",
+    sessionID: "s",
+    agent,
+    action: "shell",
+    ruleClass: "shell",
+    effect: "ask",
   }
-  const out = renderDebug([record])
-  const line = out.split("\n").find((l) => l.startsWith("00:00:00 #1 outcome"))
-  assert.equal(line, "00:00:00 #1 outcome childID=c tier=low outcome=done replyHead=\"hello 'world' here\"")
+  return renderDebug([record]).split("\n").find((l) => l.startsWith(PERMISSION_PREFIX))
+}
+
+test("a value with spaces is quoted and backticks become apostrophes", () => {
+  const line = permissionLine("hello `world` here")
+  assert.equal(line, `${PERMISSION_PREFIX} sessionID=s agent="hello 'world' here" action=shell ruleClass=shell effect=ask`)
   assert.ok(!line?.includes("\u0060"), "the record line must contain no backtick")
 })
 
 test("a value is truncated to 60 characters before quoting", () => {
-  const padded = "x ".repeat(50) // 100 characters
-  const record: TelemetryRecord = {
-    kind: "outcome",
-    at: 0,
-    seq: 1,
-    childID: "c",
-    tier: "low",
-    outcome: "done",
-    replyHead: padded,
-  }
-  const line = renderDebug([record]).split("\n").find((l) => l.startsWith("00:00:00 #1 outcome"))
-  assert.equal(line, `00:00:00 #1 outcome childID=c tier=low outcome=done replyHead="${"x ".repeat(30)}"`)
+  const line = permissionLine("x ".repeat(50)) // 100 characters
+  assert.equal(line, `${PERMISSION_PREFIX} sessionID=s agent="${"x ".repeat(30)}" action=shell ruleClass=shell effect=ask`)
 })
 
 test("a long value without spaces is truncated and not quoted", () => {
-  const record: TelemetryRecord = {
-    kind: "outcome",
-    at: 0,
-    seq: 1,
-    childID: "c",
-    tier: "low",
-    outcome: "done",
-    replyHead: "a".repeat(61),
-  }
-  const line = renderDebug([record]).split("\n").find((l) => l.startsWith("00:00:00 #1 outcome"))
-  assert.equal(line, `00:00:00 #1 outcome childID=c tier=low outcome=done replyHead=${"a".repeat(60)}`)
+  const line = permissionLine("a".repeat(61))
+  assert.equal(line, `${PERMISSION_PREFIX} sessionID=s agent=${"a".repeat(60)} action=shell ruleClass=shell effect=ask`)
 })
 
 test("tabs and line breaks in a value become spaces, keeping one line per record", () => {
-  const record: TelemetryRecord = {
-    kind: "outcome",
-    at: 0,
-    seq: 1,
-    childID: "c",
-    tier: "low",
-    outcome: "done",
-    replyHead: "a\tb\nc",
-  }
-  const out = renderDebug([record])
-  const line = out.split("\n").find((l) => l.startsWith("00:00:00 #1 outcome"))
-  assert.equal(line, "00:00:00 #1 outcome childID=c tier=low outcome=done replyHead=\"a b c\"")
+  const line = permissionLine("a\tb\nc")
+  assert.equal(line, `${PERMISSION_PREFIX} sessionID=s agent="a b c" action=shell ruleClass=shell effect=ask`)
 })
 
 // ---- UTC time formatting at boundaries -------------------------------------------------------------------
@@ -214,10 +170,8 @@ test("the input order is preserved (oldest first is the caller's contract)", () 
 test("the output has no tabs and no trailing spaces on any line", () => {
   const records: readonly TelemetryRecord[] = [
     { kind: "setup", at: 0, seq: 0, buildId: "b", version: "v", optionErrors: [], unknownModels: [], rules: { low: 0, medium: 0, high: 0 } },
-    { kind: "dispatch", at: 1, seq: 1, parentID: "p", childID: "c", tier: "low", model: "m/n", job: 1 },
-    { kind: "outcome", at: 2, seq: 2, childID: "c", tier: "low", outcome: "done", replyHead: "a b" },
-    { kind: "permission", at: 3, seq: 3, sessionID: "s", agent: "a", action: "act", ruleClass: "c", effect: "ask" },
-    { kind: "failure", at: 4, seq: 4, sessionID: "s", phase: "execution", errorClass: "quota", status: 429, attempt: 1 },
+    { kind: "permission", at: 3, seq: 1, sessionID: "s", agent: "a", action: "act", ruleClass: "c", effect: "ask" },
+    { kind: "failure", at: 4, seq: 2, sessionID: "s", phase: "execution", errorClass: "quota", status: 429, attempt: 1 },
   ]
   const out = renderDebug(records)
   assert.ok(!out.includes("\t"), "no tab characters")
@@ -241,4 +195,28 @@ test("empty list fields render as empty values", () => {
     renderDebug([record]),
     expected(["00:00:00 #0 setup buildId=b version=v optionErrors= unknownModels= rules=low:1,medium:2,high:3"]),
   )
+})
+
+// ---- Controls and bidi formatting ------------------------------------------------------------------------
+
+test("control, terminal and bidi characters in a value become '?'", () => {
+  const record: TelemetryRecord = {
+    kind: "setup",
+    at: 0,
+    seq: 1,
+    buildId: "b",
+    version: "1.2.3",
+    optionErrors: [],
+    unknownModels: ["probe/low\u001b[2J\u0007\u202e-evil"],
+    rules: { low: 0, medium: 0, high: 0 },
+  }
+  const line = renderDebug([record]).split("\n").find((l) => l.includes("unknownModels="))
+  assert.equal(
+    line,
+    "00:00:00 #1 setup buildId=b version=1.2.3 optionErrors= unknownModels=probe/low?[2J??-evil rules=low:0,medium:0,high:0",
+  )
+  assert.ok(!line?.includes("\u001b"), "no ESC")
+  assert.ok(!line?.includes("\u0007"), "no BEL")
+  assert.ok(!line?.includes("\u202e"), "no bidi override")
+  assert.ok(line?.includes("?"), "the replacement is visible")
 })

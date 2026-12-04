@@ -1,7 +1,21 @@
-import { existsSync, readdirSync, statSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
 
 export const PACKAGE_NAME = "opencode-complexity-orchestrator"
+
+/** Agent ids this plugin registers. Stray copies are files named `<id>.md`. */
+export const AGENT_IDS = ["complexity-orchestrator", "complexity-low", "complexity-medium", "complexity-high"] as const
+
+const PLUGIN_FILE_NAMES = [PACKAGE_NAME, `${PACKAGE_NAME}.ts`, `${PACKAGE_NAME}.js`, `${PACKAGE_NAME}.mjs`, `${PACKAGE_NAME}.cjs`]
+
+/** Exact names this plugin creates in the `agents`, `commands` and `plugins` folders. */
+export function pluginArtifactNames(): string[] {
+  return [...AGENT_IDS.map((id) => `${id}.md`), ...PLUGIN_FILE_NAMES]
+}
+
+export function isPluginArtifactName(name: string): boolean {
+  return pluginArtifactNames().includes(name)
+}
 
 export type Entry = string | { package: string; options?: Record<string, unknown> }
 
@@ -52,11 +66,63 @@ export function entryPackage(entry: Entry): string {
 export function isOurs(entry: Entry, checkout?: string): boolean {
   const pkg = entryPackage(entry)
   if (checkout && stripTrailingSlash(pkg) === stripTrailingSlash(checkout)) return true
-  return pkg.includes(PACKAGE_NAME)
+  return packageNameOf(pkg) === PACKAGE_NAME
+}
+
+/** The package part of a spec, without a version, git ref, protocol or directory prefix. */
+function packageNameOf(spec: string): string {
+  let value = stripTrailingSlash(spec.trim())
+  const hash = value.indexOf("#")
+  if (hash !== -1) value = value.slice(0, hash)
+  const query = value.indexOf("?")
+  if (query !== -1) value = value.slice(0, query)
+  value = value.replace(/^git\+/, "")
+  const scheme = value.indexOf("://")
+  if (scheme !== -1) value = value.slice(scheme + 3)
+  value = value.replace(/^(?:github|gitlab|bitbucket|npm|file):/, "")
+  const segments = value.split("/").filter(Boolean)
+  if (segments.length === 0) return ""
+  let name = segments[segments.length - 1].replace(/\.git$/, "")
+  const at = name.lastIndexOf("@")
+  if (at > 0) name = name.slice(0, at)
+  const scope = segments[segments.length - 2]
+  if (scope && scope.startsWith("@")) return `${scope}/${name}`
+  return name
 }
 
 function stripTrailingSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, "") : path
+}
+
+/**
+ * Every file or directory directly inside the plugin folders whose name is exactly one this
+ * plugin creates. Similar user files (for example `code-complexity-reviewer.md`) are not touched.
+ */
+export function leftoverPaths(configHome: string, directory: string): string[] {
+  const roots = ["agents", "commands", "plugins"].flatMap((folder) => [join(configHome, folder), join(directory, ".opencode", folder)])
+  return roots.flatMap((root) =>
+    existsSync(root) ? readdirSync(root).filter((name) => isPluginArtifactName(name)).map((name) => join(root, name)) : [],
+  )
+}
+
+/** Removes `paths` only when `confirm` approves them, and returns the paths it removed. */
+export function removeIfConfirmed(paths: string[], confirm: (paths: string[]) => boolean): string[] {
+  if (paths.length === 0 || !confirm(paths)) return []
+  for (const path of paths) rmSync(path, { recursive: true, force: true })
+  return paths
+}
+
+/** Writes via a temp file in the same directory and renames, keeping the previous content as `<path>.bak`. */
+export function writeFileAtomic(path: string, content: string): void {
+  const temp = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.tmp`)
+  if (existsSync(path)) writeFileSync(`${path}.bak`, readFileSync(path))
+  try {
+    writeFileSync(temp, content)
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
 }
 
 export function isLocalSpec(spec: string): boolean {
