@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+### Added
+- Optional `backoff` plugin option: a per-tier retry ladder (`short`, `standard` or `long`) for rate-limit and quota failures on the worker tiers, applied through OpenCode's session `retry` hook. A missing tier is `standard`; every other error keeps OpenCode's own retry behaviour.
+- **Quota stop** handling: a worker dispatch that ends with a rate-limit or quota error after the backoff ladder ran out (or a provider wait longer than the level's last step) is a Quota stop, recognised from the error wording (rate limit, quota, `429`, too many requests, exhausted, insufficient, limit reached); it is not an escalation and not `BLOCKED`. The remaining tasks of the same model (same provider and model id, ignoring variant) are then dispatched one at a time.
+- Optional `onBackoffExpire` plugin option: what the orchestrator does after a Quota stop, per tier. `ask` (default) prints a new plan and asks you to wait, stop or scale up; `loop` re-dispatches the same task by itself with no cap on rounds, for unattended runs. A missing tier is `ask`; unknown tiers and values are errors.
+- **Warning:** `onBackoffExpire: "loop"` re-dispatches a task whose quota does not clear forever, spending orchestrator tokens and a fresh worker context each round until the run is stopped, and a provider that asks for hours of waiting makes it worse; use it only for unattended runs you can stop, and prefer a longer `backoff` level.
+- Quota stop `ask` waits for the dispatches that are still running to report before printing one plan that covers all the stopped tasks together, so the user is asked once and not once per task; the final cleanup task follows its tier's `onBackoffExpire` action like any other task instead of being skipped.
+- `/metrics` prints a `Failed: <tier> <n> (quota a, rate-limit b, ...)` note under the table when dispatches failed, broken down by failure class.
+
+### Documentation
+- README documents the `backoff` option and the quota backoff behaviour, and ADR 0009 records the decision.
+- README documents the `onBackoffExpire` option, the Quota stop behaviour, the cost warning for `loop` mode and the honest limits (recognition tested only against a local 429 mock; options need an OpenCode restart), and ADR 0009 is updated to record the implemented ask-before-scale-up and the per-tier expiry action with the uncapped `loop` decision.
+
 ## [0.1.1-rc.1] - 2026-12-04
 
 ### Added

@@ -193,6 +193,12 @@ export interface BlockedLine {
   readonly childID: string
 }
 
+/** Failed dispatches of one tier, by failure class. A failed dispatch without a class counts as "other". */
+export interface FailureLine {
+  readonly tier: Tier
+  readonly counts: Readonly<Record<FailureClass, number>>
+}
+
 export interface JobReport {
   readonly sessionID: string
   readonly job: number
@@ -203,6 +209,8 @@ export interface JobReport {
   /** low, medium, high, orch, total, in that order. */
   readonly rows: readonly ReportRow[]
   readonly blocked: readonly BlockedLine[]
+  /** One entry per tier with at least one failed dispatch, in low, medium, high order; empty when there are none. */
+  readonly failures: readonly FailureLine[]
   /** Children found by reconciliation rather than recorded from events. */
   readonly reconciled: number
   /** True when the orchestrator's steps could not be read completely (see StepsRead): `orch` is a lower bound and is shown with a leading ≥. */

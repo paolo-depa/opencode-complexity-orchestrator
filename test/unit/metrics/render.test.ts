@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { fmtCount, fmtCost, fmtDuration, legend, renderJob, renderNotFound, renderSession } from "../../../src/metrics/render.ts"
-import type { JobReport, ReportRow, RowKey, SessionReport, TierStats, Tokens } from "../../../src/metrics/types.ts"
+import type { FailureClass, JobReport, ReportRow, RowKey, SessionReport, TierStats, Tokens } from "../../../src/metrics/types.ts"
 
 function tokens(partial: Partial<Tokens> = {}): Tokens {
   return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, ...partial }
@@ -25,6 +25,10 @@ function row(key: RowKey, s: TierStats = stats()): ReportRow {
   return { key, stats: s }
 }
 
+function counts(partial: Partial<Record<FailureClass, number>> = {}): Record<FailureClass, number> {
+  return { quota: 0, "rate-limit": 0, provider: 0, interrupted: 0, other: 0, ...partial }
+}
+
 function job(overrides: Partial<JobReport> = {}): JobReport {
   const rows = overrides.rows ?? [row("low"), row("medium"), row("high"), row("orch"), row("total")]
   return {
@@ -34,6 +38,7 @@ function job(overrides: Partial<JobReport> = {}): JobReport {
     start: 0,
     rows,
     blocked: [],
+    failures: [],
     reconciled: 0,
     orchTruncated: false,
     ...overrides,
@@ -240,6 +245,47 @@ test("renderJob lists blocked, running and reconciled dispatches under the table
   assert.ok(text.includes(running))
   assert.ok(text.includes(reconciled))
   assert.ok(text.indexOf(blocked) < text.indexOf(running))
+  assert.ok(text.indexOf(running) < text.indexOf(reconciled))
+  assertClean(text)
+})
+
+test("renderJob prints one exact Failed line per tier with failures, in fixed class order", () => {
+  const one = renderJob(job({ failures: [{ tier: "medium", counts: counts({ "rate-limit": 1, quota: 1 }) }] }))
+  assert.ok(one.includes("Failed: medium 2 (quota 1, rate-limit 1)"))
+  assertClean(one)
+
+  const two = renderJob(
+    job({
+      failures: [
+        { tier: "medium", counts: counts({ "rate-limit": 1, quota: 1 }) },
+        { tier: "high", counts: counts({ other: 1, provider: 2 }) },
+      ],
+    }),
+  )
+  assert.ok(two.includes("Failed: medium 2 (quota 1, rate-limit 1)"))
+  assert.ok(two.includes("Failed: high 3 (provider 2, other 1)"))
+  assert.ok(two.indexOf("Failed: medium") < two.indexOf("Failed: high"))
+  assertClean(two)
+})
+
+test("renderJob omits the Failed line when no tier has failures", () => {
+  assert.ok(!renderJob(job()).includes("Failed:"))
+})
+
+test("the Failed lines sit right after the Blocked line, before the running and reconciled notes", () => {
+  const report = job({
+    rows: [row("low"), row("medium"), row("high"), row("orch"), row("total", stats({ n: 1, running: 1 }))],
+    blocked: [{ tier: "low", childID: "c1" }],
+    failures: [{ tier: "high", counts: counts({ interrupted: 1 }) }],
+    reconciled: 1,
+  })
+  const text = renderJob(report)
+  const blocked = "Blocked: low c1"
+  const failed = "Failed: high 1 (interrupted 1)"
+  const running = "1 dispatch(es) still running: counted in n, not in busy."
+  const reconciled = "1 dispatch(es) were found by reconciliation rather than recorded live."
+  assert.ok(text.indexOf(blocked) < text.indexOf(failed))
+  assert.ok(text.indexOf(failed) < text.indexOf(running))
   assert.ok(text.indexOf(running) < text.indexOf(reconciled))
   assertClean(text)
 })

@@ -1,7 +1,11 @@
+import { BACKOFF_LEVELS, isBackoffLevel, type BackoffLevel } from "./backoff.ts"
 import { printable } from "./text.ts"
 
 export const COMPLEXITIES = ["low", "medium", "high"] as const
 export type Complexity = (typeof COMPLEXITIES)[number]
+
+export const EXPIRY_ACTIONS = ["ask", "loop"] as const
+export type ExpiryAction = (typeof EXPIRY_ACTIONS)[number]
 
 export type RemoteLevel = "allow" | "ask" | "deny"
 
@@ -23,13 +27,15 @@ export interface Config {
   models: Record<Complexity, ModelRef>
   orchestratorModel: ModelRef
   overrides: Partial<Record<Complexity, string>>
+  backoff: Record<Complexity, BackoffLevel>
+  onBackoffExpire: Record<Complexity, ExpiryAction>
   orchestratorRemote: OrchestratorRemote | false
   telemetry: boolean
 }
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] }
 
-const OPTION_KEYS = ["models", "orchestratorModel", "overrides", "orchestratorRemote", "telemetry"]
+const OPTION_KEYS = ["models", "orchestratorModel", "overrides", "backoff", "onBackoffExpire", "orchestratorRemote", "telemetry"]
 
 const ORCHESTRATOR_REMOTE_KEYS = ["read", "write", "git", "github", "extraCommands"]
 
@@ -45,6 +51,20 @@ const DEFAULT_ORCHESTRATOR_REMOTE: OrchestratorRemote = {
 
 function defaultOrchestratorRemote(): OrchestratorRemote {
   return { ...DEFAULT_ORCHESTRATOR_REMOTE, extraCommands: [] }
+}
+
+const BACKOFF_LEVEL_LIST = BACKOFF_LEVELS.map((level) => `"${level}"`).join(", ").replace(/, ([^,]*)$/, " or $1")
+
+function defaultBackoff(): Record<Complexity, BackoffLevel> {
+  return { low: "standard", medium: "standard", high: "standard" }
+}
+
+function isExpiryAction(value: unknown): value is ExpiryAction {
+  return (EXPIRY_ACTIONS as readonly unknown[]).includes(value)
+}
+
+function defaultOnBackoffExpire(): Record<Complexity, ExpiryAction> {
+  return { low: "ask", medium: "ask", high: "ask" }
 }
 
 /**
@@ -152,6 +172,46 @@ export function parseOptions(options: unknown): ParseResult {
     }
   }
 
+  const backoff = defaultBackoff()
+  if (input.backoff !== undefined) {
+    if (!isRecord(input.backoff)) {
+      errors.push('backoff must be an object like { low: "short", high: "long" }')
+    } else {
+      for (const key of Object.keys(input.backoff)) {
+        if (!(COMPLEXITIES as readonly string[]).includes(key)) {
+          errors.push(`backoff.${key} is not a complexity (use low, medium, high)`)
+          continue
+        }
+        const value = input.backoff[key]
+        if (!isBackoffLevel(value)) {
+          errors.push(`backoff.${key} must be ${BACKOFF_LEVEL_LIST}`)
+        } else {
+          backoff[key as Complexity] = value
+        }
+      }
+    }
+  }
+
+  const onBackoffExpire = defaultOnBackoffExpire()
+  if (input.onBackoffExpire !== undefined) {
+    if (!isRecord(input.onBackoffExpire)) {
+      errors.push('onBackoffExpire must be an object like { low: "loop", high: "ask" }')
+    } else {
+      for (const key of Object.keys(input.onBackoffExpire)) {
+        if (!(COMPLEXITIES as readonly string[]).includes(key)) {
+          errors.push(`onBackoffExpire.${key} is not a complexity (use low, medium, high)`)
+          continue
+        }
+        const value = input.onBackoffExpire[key]
+        if (!isExpiryAction(value)) {
+          errors.push(`onBackoffExpire.${key} must be "ask" or "loop"`)
+        } else {
+          onBackoffExpire[key as Complexity] = value
+        }
+      }
+    }
+  }
+
   let orchestratorRemote: OrchestratorRemote | false = defaultOrchestratorRemote()
   if (input.orchestratorRemote !== undefined) {
     const value = input.orchestratorRemote
@@ -228,7 +288,7 @@ export function parseOptions(options: unknown): ParseResult {
 
   if (errors.length > 0) return { ok: false, errors }
   const complete = models as Record<Complexity, ModelRef>
-  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, overrides, orchestratorRemote, telemetry } }
+  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, overrides, backoff, onBackoffExpire, orchestratorRemote, telemetry } }
 }
 
 export interface AvailableModel {

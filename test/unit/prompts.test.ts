@@ -137,3 +137,76 @@ test("the setup-needed prompt replaces control and bidi characters in error text
   assert.ok(!prompt.includes("\u202e"))
   assert.match(prompt, /Problems found:/)
 })
+
+test("Quota stop section recognizes the failure and is not an escalation", () => {
+  for (const remote of [config(), config({ orchestratorRemote: false })]) {
+    const prompt = orchestratorPrompt(remote)
+    assert.match(prompt, /## Quota stop/)
+    for (const word of ["rate limit", "quota", "429", "too many requests", "exhausted", "insufficient", "limit reached"]) {
+      assert.ok(prompt.includes(word), `missing recognition word: ${word}`)
+    }
+    assert.match(prompt, /is NOT an escalation and NOT a `BLOCKED` reply/)
+    assert.match(prompt, /never apply the escalation or blocked rules to it/)
+    assert.match(prompt, /same provider and model id, ignoring any `#variant`/)
+    assert.match(prompt, /one at a time/)
+  }
+})
+
+test("Quota stop ask mode offers wait, stop and scale up, and no scale up for high", () => {
+  const prompt = orchestratorPrompt(config({ onBackoffExpire: { low: "loop", medium: "ask", high: "ask" } }))
+  assert.match(prompt, /\*\*wait\*\* \(re-dispatch the same task, which gives one more ladder round\)/)
+  assert.match(prompt, /\*\*stop\*\* \(end the task or the job\)/)
+  assert.match(prompt, /\*\*scale up\*\*/)
+  assert.match(prompt, /NOT offered for a high task, which has no upper tier/)
+  assert.match(prompt, /limit of two escalations per task/)
+  assert.match(prompt, /longer level means more automatic waiting before a Quota stop/)
+})
+
+test("Quota stop ask mode waits for every in-flight dispatch and asks once for all stopped tasks", () => {
+  for (const extra of [
+    { onBackoffExpire: { low: "loop", medium: "ask", high: "ask" } },
+    { onBackoffExpire: { low: "loop", medium: "loop", high: "loop" } },
+    { orchestratorRemote: false },
+  ]) {
+    const prompt = orchestratorPrompt(config(extra))
+    assert.match(prompt, /every dispatch that is still running has reported back/)
+    assert.match(prompt, /ONE plan that covers all the stopped tasks together/)
+    assert.match(prompt, /asked once and not once per task/)
+    assert.match(prompt, /Do not ask while other dispatches are still running/)
+  }
+})
+
+test("Quota stop treats the final cleanup as a normal task and never skips it silently", () => {
+  for (const extra of [
+    { onBackoffExpire: { low: "loop", medium: "ask", high: "ask" } },
+    { onBackoffExpire: { low: "loop", medium: "loop", high: "loop" } },
+    { orchestratorRemote: false },
+  ]) {
+    const prompt = orchestratorPrompt(config(extra))
+    assert.match(prompt, /the final cleanup task \(Step 5\) is a task like any other/)
+    assert.match(prompt, /cleanup's tier applies to it exactly as for any other task/)
+    assert.match(prompt, /`ask` includes it in the plan with the same choices/)
+    assert.match(prompt, /`loop` re-dispatches it by yourself/)
+    assert.match(prompt, /Never skip the cleanup silently because of a Quota stop/)
+  }
+})
+
+test("Quota stop table shows the configured expiry action per tier", () => {
+  const prompt = orchestratorPrompt(config({ onBackoffExpire: { low: "loop", medium: "ask", high: "ask" } }))
+  assert.match(prompt, /\| low \| [^|]*\| loop \|/)
+  assert.match(prompt, /\| medium \| [^|]*\| ask \|/)
+  assert.match(prompt, /\| high \| [^|]*\| ask \|/)
+})
+
+test("Quota stop table shows each configured backoff level", () => {
+  const prompt = orchestratorPrompt(config({ backoff: { low: "short", medium: "long", high: "standard" } }))
+  assert.match(prompt, /\| low \| short \| [^|]*\|/)
+  assert.match(prompt, /\| medium \| long \| [^|]*\|/)
+  assert.match(prompt, /\| high \| standard \| [^|]*\|/)
+})
+
+test("Quota stop is referenced from Step 4 and required in Step 6", () => {
+  const prompt = orchestratorPrompt(config())
+  assert.match(prompt, /with no `DONE`, `ESCALATE` or `BLOCKED` reply is a \*\*Quota stop\*\*: see the Quota stop section/)
+  assert.match(prompt, /List every Quota stop and what was done about each one/)
+})

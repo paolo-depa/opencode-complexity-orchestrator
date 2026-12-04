@@ -68,6 +68,22 @@ _Avoid_: Permission error, refusal escalation
 Temporary files that a worker's own run created and that are not part of the deliverable, such as caches and backups.
 _Avoid_: Garbage, artifacts
 
+**Backoff ladder**:
+The list of waits a worker makes, one per retry, when its model answers with a rate-limit or quota error. A retry that would exceed the ladder, or a provider that asks for a longer wait than the ladder's last step, ends the retrying so the failure reaches the orchestrator, which asks the user before moving the task to a higher tier.
+_Avoid_: Retry policy, throttle
+
+**Backoff level**:
+The named length of a tier's backoff ladder: `short`, `standard` (the default) or `long`. The user sets one level per tier.
+_Avoid_: Profile, aggressiveness
+
+**Quota stop**:
+A dispatch that ended because the provider refused it with a rate-limit or quota error after the backoff ladder ran out. The orchestrator recognises it from the wording of the error. It is not an Escalation and not a Blocked reply, and the orchestrator never calls it either.
+_Avoid_: Blocked, rate-limit failure, provider error
+
+**Expiry action**:
+What the orchestrator does after a Quota stop, set per tier: `ask` (the default) puts a new plan to the user with the choices wait, stop and scale up; `loop` re-dispatches the same task by itself, without limit, until the user stops the run.
+_Avoid_: Retry mode, fallback
+
 **Setup-needed mode**:
 The state in which the plugin registers only a tool-less orchestrator that explains what to fix, and no tier. It is entered when the configuration is invalid, or after three failed model-list reads in a row; a later successful read leaves it and re-registers the normal tiers.
 _Avoid_: Fallback, degraded mode
@@ -83,3 +99,15 @@ _Avoid_: Stats, metrics report
 **Session report**:
 The same table summed over all the jobs of one session, with one line per job.
 _Avoid_: Total, summary
+
+**Self-assessment**:
+The compact, read-only judgment the orchestrator gives, on the user's request, of how well a job was split into tasks, how well the tasks fit the tiers, how efficiently the tiers and the orchestrator spent tokens, and what to change. It may be asked for on an open job, and at a gate it ends with a decision hint. It is advice only: it starts no dispatch, changes no job and edits nothing.
+_Avoid_: Review, audit, retrospective, post-mortem
+
+**Gate**:
+A point where the orchestrator stops and waits for the user: plan approval, a re-plan after an Escalation, or the choices after a Quota stop.
+_Avoid_: Checkpoint, pause
+
+**Escalation waste**:
+The tokens spent on dispatches that ended in an Escalation. They bought no result, only the findings passed to the next dispatch.
+_Avoid_: Escalation cost, overhead

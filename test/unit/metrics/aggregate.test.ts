@@ -329,6 +329,38 @@ test("jobReport: blocked lines are one per blocked dispatch, in input order", ()
   ])
 })
 
+test("jobReport: failures group failed dispatches by tier and class", () => {
+  const ds = [
+    dispatch({ tier: "medium", outcome: "failed", failure: "rate-limit" }),
+    dispatch({ tier: "medium", outcome: "failed", failure: "quota" }),
+    dispatch({ tier: "high", outcome: "failed", failure: "provider" }),
+    dispatch({ tier: "low", outcome: "done" }),
+    dispatch({ tier: "medium", outcome: "blocked" }),
+  ]
+  const report = jobReport(marker(), ds, usage(), { reconciled: 0, orchTruncated: false, now: 0 })
+  assert.deepEqual(report.failures, [
+    { tier: "medium", counts: { quota: 1, "rate-limit": 1, provider: 0, interrupted: 0, other: 0 } },
+    { tier: "high", counts: { quota: 0, "rate-limit": 0, provider: 1, interrupted: 0, other: 0 } },
+  ])
+})
+
+test("jobReport: a failed dispatch without a failure class counts as other", () => {
+  const ds = [
+    dispatch({ tier: "high", outcome: "failed" }),
+    dispatch({ tier: "high", outcome: "failed", failure: "interrupted" }),
+  ]
+  const report = jobReport(marker(), ds, usage(), { reconciled: 0, orchTruncated: false, now: 0 })
+  assert.deepEqual(report.failures, [
+    { tier: "high", counts: { quota: 0, "rate-limit": 0, provider: 0, interrupted: 1, other: 1 } },
+  ])
+})
+
+test("jobReport: failures is empty when no dispatch failed", () => {
+  const ds = [dispatch({ tier: "low", outcome: "done" }), dispatch({ tier: "high", outcome: "blocked" })]
+  const report = jobReport(marker(), ds, usage(), { reconciled: 0, orchTruncated: false, now: 0 })
+  assert.deepEqual(report.failures, [])
+})
+
 test("jobReport: marker fields are copied", () => {
   const report = jobReport(marker({ job: 7, sessionID: "ses_x", label: "nightly", start: 10, end: 20, status: "closed" }), [], usage(), {
     reconciled: 0,

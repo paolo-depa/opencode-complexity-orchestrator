@@ -4,6 +4,8 @@ import type {
   BlockedLine,
   Cost,
   Dispatch,
+  FailureClass,
+  FailureLine,
   JobLine,
   JobMarker,
   JobReport,
@@ -156,6 +158,30 @@ function dispatchesOf(ds: readonly Dispatch[], tier: Tier): readonly Dispatch[] 
   return ds.filter((d) => d.tier === tier)
 }
 
+const failureClasses: readonly FailureClass[] = ["quota", "rate-limit", "provider", "interrupted", "other"]
+
+/** Failure counts of one tier's failed dispatches; a failed dispatch without a class counts as "other". */
+function failureCounts(ds: readonly Dispatch[]): Record<FailureClass, number> {
+  const counts: Record<FailureClass, number> = { quota: 0, "rate-limit": 0, provider: 0, interrupted: 0, other: 0 }
+  for (const d of ds) {
+    if (d.outcome !== "failed") continue
+    counts[d.failure ?? "other"] += 1
+  }
+  return counts
+}
+
+/** One entry per tier with at least one failed dispatch, in low, medium, high order. */
+function failureLines(ds: readonly Dispatch[]): FailureLine[] {
+  const lines: FailureLine[] = []
+  for (const tier of ["low", "medium", "high"] as const) {
+    const counts = failureCounts(dispatchesOf(ds, tier))
+    let total = 0
+    for (const fc of failureClasses) total += counts[fc]
+    if (total > 0) lines.push({ tier, counts })
+  }
+  return lines
+}
+
 /** Combines the costs of the rows that carry content; empty when none do. */
 function combineRows(costs: readonly Cost[]): Cost {
   if (costs.length === 0) return emptyCost
@@ -221,6 +247,7 @@ export function jobReport(
     ...(m.end !== undefined ? { end: m.end } : {}),
     rows,
     blocked: blockedLines,
+    failures: failureLines(ds),
     reconciled: opts.reconciled,
     orchTruncated: opts.orchTruncated,
   }

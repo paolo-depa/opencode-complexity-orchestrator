@@ -7,6 +7,7 @@ import { decide, decideUnavailable, sanitizeReason, MAX_CATALOG_FAILURES, type A
 import { parseOptions } from "./config.ts"
 import { registerMetrics } from "./metrics/register.ts"
 import { AGENT_IDS } from "./permissions.ts"
+import { registerRetryHook } from "./retryHook.ts"
 import { portFromStorage } from "./storagePort.ts"
 import { printable } from "./text.ts"
 import { collectSetup, watchTelemetry } from "./telemetry/collect.ts"
@@ -96,6 +97,9 @@ export default {
         })
       }
     })
+
+    // Only a good parse has a backoff policy to apply. Older hosts without a session hook return undefined.
+    const retryRegistration = parsed.ok ? await registerRetryHook(ctx, parsed.config) : undefined
 
     // Telemetry is on only for a good parse with the option explicitly enabled. Otherwise the sink stays
     // undefined and nothing below touches storage or the event stream for telemetry.
@@ -247,6 +251,7 @@ export default {
       telemetryController.abort()
       if (timer) clearTimeout(timer)
       await registration.dispose()
+      await retryRegistration?.dispose()
       if (metricsCleanup) await metricsCleanup()
     }
   },

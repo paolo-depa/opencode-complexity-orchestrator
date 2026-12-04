@@ -3,11 +3,14 @@
 // sequence or bidi override into the report. Numbers are formatted for humans and every line is free of tabs
 // and trailing whitespace.
 
-import type { Cost, JobLine, JobReport, MetricsScope, ReportRow, SessionReport, TierStats, Tokens } from "./types.ts"
+import type { Cost, FailureClass, FailureLine, JobLine, JobReport, MetricsScope, ReportRow, SessionReport, TierStats, Tokens } from "./types.ts"
 import { printable } from "../text.ts"
 
 const TABLE_HEADER = "| tier | n | esc | fail | busy | in | cache | out | in/n | out/n | $ |"
 const TABLE_SEPARATOR = "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
+
+/** Fixed order of the failure classes in the `Failed:` note. */
+const FAILURE_CLASSES: readonly FailureClass[] = ["quota", "rate-limit", "provider", "interrupted", "other"]
 
 const LATEST_NOT_FOUND = "No jobs recorded for this session yet. Metrics appear once the orchestrator has started a job."
 const DEBUG_NOT_FOUND = "No debug records. Enable the telemetry option to collect them."
@@ -162,10 +165,26 @@ function jobHeader(r: JobReport): string {
   return `**job ${r.job}**${label} · ${r.status} · wall ${wall}`
 }
 
+function failureNote(line: FailureLine): string | undefined {
+  let total = 0
+  const parts: string[] = []
+  for (const fc of FAILURE_CLASSES) {
+    const count = line.counts[fc]
+    total += count
+    if (count > 0) parts.push(`${fc} ${count}`)
+  }
+  if (total === 0) return undefined
+  return `Failed: ${printable(line.tier)} ${total} (${parts.join(", ")})`
+}
+
 function jobNotes(r: JobReport): string[] {
   const notes: string[] = []
   if (r.blocked.length > 0) {
     notes.push(`Blocked: ${r.blocked.map((line) => `${printable(line.tier)} ${printable(line.childID)}`).join(", ")}`)
+  }
+  for (const line of r.failures) {
+    const note = failureNote(line)
+    if (note !== undefined) notes.push(note)
   }
   const running = runningCount(r.rows)
   if (running > 0) notes.push(`${running} dispatch(es) still running: counted in n, not in busy.`)

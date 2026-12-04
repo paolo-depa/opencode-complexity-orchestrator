@@ -317,3 +317,111 @@ test("extraCommands reject control and formatting characters without echoing the
   }
 })
 
+// ---- backoff levels --------------------------------------------------------------------------------------
+
+const standardBackoff = { low: "standard", medium: "standard", high: "standard" }
+
+test("backoff defaults to standard for every tier when absent", () => {
+  const result = parseOptions(good)
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.backoff, standardBackoff)
+})
+
+test("backoff partial map keeps the standard defaults for the other tiers", () => {
+  const result = parseOptions({ ...good, backoff: { low: "short", high: "long" } })
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.backoff, { low: "short", medium: "standard", high: "long" })
+})
+
+test("backoff accepts all three levels for every tier", () => {
+  const result = parseOptions({ ...good, backoff: { low: "short", medium: "standard", high: "long" } })
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.backoff, { low: "short", medium: "standard", high: "long" })
+})
+
+test("backoff rejects a non-object", () => {
+  for (const value of ["short", [], 3, true]) {
+    const result = parseOptions({ ...good, backoff: value })
+    assert.ok(!result.ok, `expected failure for ${JSON.stringify(value)}`)
+    if (!result.ok) assert.deepEqual(result.errors, ['backoff must be an object like { low: "short", high: "long" }'])
+  }
+})
+
+test("backoff rejects a key that is not a complexity", () => {
+  const result = parseOptions({ ...good, backoff: { huge: "short" } })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.deepEqual(result.errors, ["backoff.huge is not a complexity (use low, medium, high)"])
+})
+
+test("backoff rejects a value that is not a level", () => {
+  const result = parseOptions({ ...good, backoff: { low: "forever" } })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.deepEqual(result.errors, ['backoff.low must be "short", "standard" or "long"'])
+})
+
+test("backoff is listed among the valid options", () => {
+  const result = parseOptions({ ...good, bogus: true })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.match(result.errors[0], /valid options: .*\bbackoff\b/)
+})
+
+test("an existing options object without backoff still parses (backward compatible)", () => {
+  const result = parseOptions({ ...good, telemetry: true, orchestratorRemote: { read: "deny" } })
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.backoff, standardBackoff)
+})
+
+// ---- onBackoffExpire --------------------------------------------------------------------------------------
+
+const askEverywhere = { low: "ask", medium: "ask", high: "ask" }
+
+test("onBackoffExpire defaults to ask for every tier when absent", () => {
+  const result = parseOptions(good)
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.onBackoffExpire, askEverywhere)
+})
+
+test("onBackoffExpire partial map keeps ask for the other tiers", () => {
+  const result = parseOptions({ ...good, onBackoffExpire: { low: "loop", high: "ask" } })
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.onBackoffExpire, { low: "loop", medium: "ask", high: "ask" })
+})
+
+test("onBackoffExpire accepts both actions for every tier", () => {
+  const result = parseOptions({ ...good, onBackoffExpire: { low: "loop", medium: "ask", high: "loop" } })
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.onBackoffExpire, { low: "loop", medium: "ask", high: "loop" })
+})
+
+test("onBackoffExpire rejects a non-object", () => {
+  for (const value of ["ask", [], 3, true]) {
+    const result = parseOptions({ ...good, onBackoffExpire: value })
+    assert.ok(!result.ok, `expected failure for ${JSON.stringify(value)}`)
+    if (!result.ok) assert.deepEqual(result.errors, ['onBackoffExpire must be an object like { low: "loop", high: "ask" }'])
+  }
+})
+
+test("onBackoffExpire rejects a key that is not a complexity", () => {
+  const result = parseOptions({ ...good, onBackoffExpire: { huge: "loop" } })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.deepEqual(result.errors, ["onBackoffExpire.huge is not a complexity (use low, medium, high)"])
+})
+
+test("onBackoffExpire rejects a value that is not an action", () => {
+  const result = parseOptions({ ...good, onBackoffExpire: { low: "forever" } })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.deepEqual(result.errors, ['onBackoffExpire.low must be "ask" or "loop"'])
+})
+
+test("onBackoffExpire is listed among the valid options", () => {
+  const result = parseOptions({ ...good, bogus: true })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.match(result.errors[0], /valid options: .*\bonBackoffExpire\b/)
+})
+
+test("an existing options object without onBackoffExpire still parses (backward compatible)", () => {
+  const result = parseOptions({ ...good, telemetry: true, orchestratorRemote: { read: "deny" } })
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.onBackoffExpire, askEverywhere)
+})
+

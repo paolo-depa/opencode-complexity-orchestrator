@@ -100,6 +100,8 @@ Model ids use OpenCode's own form, `provider/model` with an optional `#variant`.
 | `orchestratorModel` | no | Model for the orchestrator. Defaults to `models.high`. |
 | `orchestratorRemote` | no | The orchestrator's remote allowance for git and GitHub commands. `true` (default, enabled), `false` (off), or an object: `read` (`"allow"` default, `"ask"` or `"deny"`), `write` (`"ask"` default or `"deny"`; `"allow"` is rejected), `git` and `github` (booleans, default `true`) and `extraCommands` (extra command patterns treated as writes). See [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator). |
 | `overrides` | no | Extra instructions appended to one tier's prompt, for example `{ "low": "Use tabs." }`. |
+| `backoff` | no | Per-tier retry ladder for rate-limit and quota failures, for example `{ "low": "short", "medium": "standard", "high": "long" }`. A missing tier is `standard`. See [Quota backoff](#quota-backoff). |
+| `onBackoffExpire` | no | What the orchestrator does after a **Quota stop** (the ladder ran out, or a provider wait was longer than the level's last step), per tier: `ask` (default) prints a new plan and asks you to wait, stop or scale up; `loop` re-dispatches the same task by itself with no cap, for unattended runs. For example `{ "low": "loop", "medium": "ask", "high": "ask" }`. A missing tier is `ask`. See [Quota backoff](#quota-backoff). |
 | `telemetry` | no | Off by default. `true` keeps a small debug log in the plugin's storage; the object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. See [Debug log (optional)](#debug-log-optional). |
 
 Unknown options and unknown models or variants are errors, so a typo cannot pass silently.
@@ -114,7 +116,7 @@ The plugin fails closed. It registers no tiers and never falls back to your sess
 2. Paste your jobs, one per line. Labels are optional hints:
 
    ```
-   [low] Fix the typo "projet" in README.md
+   [low] Fix the typo "project" in README.md
    [medium] Add unique_words(text) to wc.py, with a test
    [high] Decide whether wc.py should stream large files
    ```
@@ -143,7 +145,7 @@ Illustrative, not captured output. For the three sample jobs from [Use](#use), t
 ```
 plan: 3 tasks
 
-task 1  [low]     Fix the typo "projet" in README.md
+task 1  [low]     Fix the typo "project" in README.md
         tier:       complexity-low
         files:      README.md
         depends on: -
@@ -168,6 +170,33 @@ Approve? (go / change)
 ```
 
 What a finished run records is shown by the job report example in [How to run it](#how-to-run-it).
+
+## Quota backoff
+
+On rate-limit (HTTP 429) and quota failures the worker tiers retry on a per-tier ladder chosen with the `backoff` option; a missing tier uses `standard`, and leaving the option out behaves the same. Each wait gets ±20% random jitter.
+
+| Level | Waits |
+| --- | --- |
+| `short` | 2s, 5s, 10s |
+| `standard` | 5s, 30s, 60s |
+| `long` | 15s, 45s, 90s, 180s |
+
+The ladder applies only to the three worker tiers (not the orchestrator or other agents) and only to rate-limit and quota errors, through OpenCode's session `retry` hook; every other error keeps OpenCode's own retry behaviour. If the provider's own wait (`Retry-After`) is longer than the level's last wait, or the ladder is exhausted, the plugin stops retrying so the failure surfaces; otherwise the delay is the larger of the ladder step and the provider's wait. OpenCode's built-in maximum attempt count remains a hard limit and can cut the ladder short.
+
+When the ladder runs out (or a provider wait is longer than the level's last step) and the worker ends with a rate-limit or quota error, that dispatch is a **Quota stop**. The orchestrator recognises it from the wording of the error (a rate limit, a quota, `429`, too many requests, exhausted, insufficient or limit reached), with no plugin marker; it is not an escalation and not `BLOCKED`. After a Quota stop the remaining tasks bound to the same model (same provider and model id, ignoring `#variant`) are dispatched one at a time.
+
+What happens to the blocked task is set per tier with the `onBackoffExpire` option (a missing tier is `ask`):
+
+- `ask` (default): the orchestrator prints a new plan and asks you to choose **wait** (re-dispatch the same task, giving one more ladder round), **stop**, or **scale up** (move the task one tier up; it costs more and counts toward the two escalations per task; not offered for a `high` task). When several workers stop at the same time, it waits for the dispatches still running to report, then asks once for all of them. It tells you the tier's `backoff` level and that a longer level means more automatic waiting before a Quota stop.
+- `loop`: the orchestrator re-dispatches the same task by itself, with no cap on rounds, for unattended runs; you stop the run with the stop button. It never scales up on its own.
+
+Re-dispatches from `wait` or `loop` do not count as escalations; only `scale up` does.
+
+The final cleanup task is treated like any other task: if the model it would run on is in a Quota stop, its tier's expiry action applies to it too (with `ask` it appears in the same plan; with `loop` it is re-dispatched).
+
+> **Warning:** in `loop` mode a quota that does not clear keeps re-dispatching forever and keeps spending orchestrator tokens (and a fresh worker context every round) until you stop it. A provider that asks for hours of waiting makes this worse, because every round fails after the first request. Use `loop` only for unattended runs you can stop, and prefer a longer `backoff` level. One local test against a mock that always returned `429`, at the `standard` level, looped for about 12 minutes and produced 8 dispatches, all failed, costing about $0.10 and about 360k input tokens on the orchestrator's model; that is a single measurement against a mock, not a guarantee, and the real cost depends on the orchestrator's model and context size. In that run the stop button ended the dispatch that was running and the orchestrator did not re-dispatch afterwards (observed once, not guaranteed).
+
+Honest limits: recognising a Quota stop by wording has only been tested against a local mock that always returns `429`; a real provider's wording may differ, and `/metrics` shows how the plugin classified the failure (`Failed: ... (quota n)`). The `backoff` and `onBackoffExpire` options take effect after an OpenCode restart, like the other plugin options.
 
 ## Metrics
 
@@ -219,6 +248,8 @@ A job report looks like this (numbers invented):
 - **$** cost recorded by OpenCode; `n/a` = the model has no known price; `≥` = partial total
 
 Money follows OpenCode's list prices: `n/a` when a model has no known price, `$0` for an explicitly free model, otherwise the cost OpenCode recorded. A total that skips an unpriced tier is partial and shown with `≥`. For tokens, `in` counts input plus cache reads and cache writes, and `out` counts output plus reasoning. `busy` sums a tier's dispatch times, while the total row shows wall-clock time of the job window (from start to end). The orchestrator row is a lower bound (`≥`) when OpenCode's compaction hid its older messages. Deleted sessions take their numbers with them.
+
+When dispatches failed, a note under the table breaks them down by failure class, for example `Failed: low 2 (quota 1, rate-limit 1)`.
 
 ## Debug log (optional)
 

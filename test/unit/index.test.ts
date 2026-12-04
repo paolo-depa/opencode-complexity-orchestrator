@@ -76,6 +76,13 @@ interface Registration {
   dispose(): Promise<void>
 }
 
+/** A session hook registration, tracked so a test can assert the retry hook was disposed. */
+interface FakeHookRegistration {
+  readonly name: string
+  disposed: boolean
+  dispose(): Promise<void>
+}
+
 function makeRegistration(): Registration {
   const registration: Registration = {
     disposed: false,
@@ -234,8 +241,21 @@ interface SyntheticInput {
 
 function makeSessionDomain() {
   const recorded: SyntheticInput[] = []
+  const hooks: FakeHookRegistration[] = []
   return {
     recorded,
+    hooks,
+    async hook(name: string, _callback: (event: unknown) => void): Promise<FakeHookRegistration> {
+      const registration: FakeHookRegistration = {
+        name,
+        disposed: false,
+        async dispose() {
+          registration.disposed = true
+        },
+      }
+      hooks.push(registration)
+      return registration
+    },
     async list(): Promise<{ data: unknown[]; cursor: Record<string, unknown> }> {
       return { data: [], cursor: {} }
     },
@@ -530,6 +550,25 @@ test("cleanup aborts every subscription and every stream resolves", async () => 
   for (const registration of [...h.agent.registrations, ...h.command.registrations]) {
     assert.equal(registration.disposed, true)
   }
+})
+
+test("a valid config registers one retry hook disposed on cleanup; an invalid config registers none", async () => {
+  const valid = buildHarness({ options: VALID_OPTIONS, models: CONFIGURED_MODELS })
+  const validCleanup = await start(valid)
+  await wait(20)
+
+  const retry = valid.session.hooks.filter((hook) => hook.name === "retry")
+  assert.equal(retry.length, 1, "exactly one retry hook for a valid config")
+  assert.equal(retry[0].disposed, false)
+
+  await validCleanup()
+  assert.equal(retry[0].disposed, true, "cleanup disposes the retry hook")
+
+  const invalid = buildHarness({ options: { telemetry: true }, models: CONFIGURED_MODELS })
+  const invalidCleanup = await start(invalid)
+  await wait(20)
+  assert.equal(invalid.session.hooks.length, 0, "no retry hook without a valid config")
+  await invalidCleanup()
 })
 
 test("a failing registerMetrics does not stop agent registration or throw out of setup", async () => {
