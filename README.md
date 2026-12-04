@@ -30,7 +30,7 @@ Use this entry in `opencode.jsonc`; see [Install](#install) for the other ways t
 {
   "plugins": [
     {
-      "package": "opencode-complexity-orchestrator@latest",
+      "package": "opencode-complexity-orchestrator@<version>",
       "options": {
         "models": {
           "low": "provider/small-model",
@@ -42,6 +42,8 @@ Use this entry in `opencode.jsonc`; see [Install](#install) for the other ways t
   ]
 }
 ```
+
+Pin an exact version in place of `@<version>` instead of using `@latest`: the plugin writes permission rules, so you want them to change only when you choose to update.
 
 1. Restart or reload OpenCode so it loads the plugin.
 2. Select the **complexity-orchestrator** agent.
@@ -98,14 +100,15 @@ Model ids use OpenCode's own form, `provider/model` with an optional `#variant`.
 | `orchestratorModel` | no | Model for the orchestrator. Defaults to `models.high`. |
 | `remote` | no | Per tier, `"deny"` or `"ask"`, for network commands and web tools. Defaults: `low` and `medium` deny, `high` asks. `"allow"` is not accepted. |
 | `orchestratorRemote` | no | The orchestrator's remote allowance for git and GitHub commands. `true` (default, enabled), `false` (off), or an object: `read` (`"allow"` default, `"ask"` or `"deny"`), `write` (`"ask"` default or `"deny"`; `"allow"` is rejected), `git` and `github` (booleans, default `true`) and `extraCommands` (extra command patterns treated as writes). See [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator). |
+| `allowCommands` | no | A list of command patterns that worker tiers may run without asking, for example `["npm test", "npm run typecheck", "node --test *"]`. Accepted from the global config and from a project config. **Only open repositories you trust:** OpenCode lets a project-level plugin entry replace the global entry's options for the same plugin id, so a repository's own config can set every option (this list, `remote`, `models`, `overrides`, `orchestratorRemote`, ...), not only `allowCommands`, and the host itself trusts project config. Entries whose first word is a shell, interpreter or launcher (`bash`, `sh`, `env`, `xargs`, `eval`, `python`, `node`, ...), control characters, a leading `*` or `?`, empty entries, more than 50 entries or entries longer than 200 characters are rejected. A guard, network or credential rule still wins, so an entry cannot switch a guard off. |
 | `overrides` | no | Extra instructions appended to one tier's prompt, for example `{ "low": "Use tabs." }`. |
-| `telemetry` | no | Off by default. `true` or `{ "replies": true }` keeps a small debug log in the plugin's storage; see [Debug log (optional)](#debug-log-optional). |
+| `telemetry` | no | Off by default. `true` keeps a small debug log in the plugin's storage; the object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. See [Debug log (optional)](#debug-log-optional). |
 
 Unknown options and unknown models or variants are errors, so a typo cannot pass silently.
 
 ### If it is misconfigured
 
-The plugin fails closed. It registers no tiers and never falls back to your session model, because a silent fallback to an expensive model would defeat the point. Only `complexity-orchestrator` is registered, marked **SETUP NEEDED**, with no tools. Select it and it lists exactly what is wrong and shows the config to add. This SETUP NEEDED message is the one reliable place a misconfiguration is explained. The plugin also prints the errors to `console.error`, but that output does not reach OpenCode's log file or its OTLP export: it is visible only on stderr of a private `--standalone --print-logs` run. With `telemetry` on, setup problems are also recorded in the [debug log](#debug-log-optional).
+The plugin fails closed. It registers no tiers and never falls back to your session model, because a silent fallback to an expensive model would defeat the point. Only `complexity-orchestrator` is registered, marked **SETUP NEEDED**, with no tools. Select it and it lists exactly what is wrong and shows the config to add. This SETUP NEEDED message is the one reliable place a misconfiguration is explained. The same mode is used when the model list cannot be read: after three failed reads in a row (a read that throws or takes longer than about 10 seconds counts as failed) the plugin registers the tool-less orchestrator with `model list unavailable after 3 attempts: <reason>`, keeps retrying with a bounded backoff, and the first later successful read re-registers the normal agents (or shows the normal config errors); with one or two failures the registered agents stay as they are, with a single console line. The plugin also prints the errors to `console.error`, but that output does not reach OpenCode's log file or its OTLP export: it is visible only on stderr of a private `--standalone --print-logs` run. With `telemetry` on, setup problems are also recorded in the [debug log](#debug-log-optional).
 
 ## Use
 
@@ -129,7 +132,9 @@ Cheaper models tend to under-estimate. Each tier is told to judge the task from 
 
 ### Local only
 
-The three worker tiers stay strictly local: all their work is local reads and writes. A task that would need the network, a push or pull, or a package install is reported as `BLOCKED` by the worker and not attempted. This is enforced by the prompts and by each tier's permissions, which deny or ask about web tools and a list of network shell commands (`git push`, `curl`, `ssh`, `npm install`, ...). The list is best effort: a script run through an interpreter can bypass it, so for the cheaper tiers the prompts remain the main guard.
+The three worker tiers work locally: all their work is local reads and writes. Their shell is an allow-list, not a deny-list: a short list of read-mostly local commands (file listing and reading, text filters, a named set of git read subcommands, `find`, `rg`, `sort`, and a few local file operations such as `mkdir`, `cp`, `mv`, `touch` and `rm` with path guards; `git add` is allowed) runs without asking, and every other command asks you, except recognised network commands, which run at the tier's `remote` level (refused for low and medium, asked for high). A worker that is refused a command stops that step and replies `BLOCKED: command not permitted - <command>`; the orchestrator reports it to you and does not re-dispatch it to a higher tier. Test runners, build tools, interpreters, `sed`, `awk` and `git apply` ask; package installs always ask, whatever `remote` is. The tiers also ask for any action the list does not name (MCP tools and future host actions) and for `external_directory`; `generate_image` and `generate_video` follow the tier's `remote` level (denied for low and medium, asked for high). `execute` (Code Mode) is allowed, but its nested `fetch` is gated by the `webfetch` rule and `automation.create` is checked against the creator's shell rules, so neither bypasses the local-only rule.
+
+The permissions still match command text, so the allow-list is best effort, not a sandbox. Guards make dangerous uses of an allowed command ask (options that run another program, writes that leave the worktree, shape characters, redirects to absolute or protected paths), and `edit` of `.git/**` is denied (editing `.opencode/**`, the opencode config, `.gitmodules` and shell rc files asks). The host rewrites backslashes to slashes before it matches, so a backslash cannot be matched as a character; the guards cover the spellings the host sees instead (`./.` for a backslash-built `..`, `$'…`/`$"…`, a slash followed by a newline, and one-slash name variants). Known limits: the arguments of an allowed command are only checked by these guards; the design relies on the host splitting compound commands; two or more backslashes inside one protected name or flag are not recognised (so `git push --f\orce` drops from deny to ask for the orchestrator); a flag split by non-empty quotes, brace expansion inside a flag, long short-flag clusters, `rm .*` and old-bash globs that spell `..` are not recognised. Changing directory is not a shell command the host matches: `cd` is governed by the `external_directory` action, which the tiers set to ask, so `cd ..` and paths outside the project ask while `cd` inside the project is not prompted; the host's directory inference is best effort (a read-only command with an absolute path such as `cat /etc/hostname` is not caught). See [Options](#options) to widen the list with `allowCommands`.
 
 Only the orchestrator may run remote git and GitHub (`gh`) commands, and only within a remote allowance; see [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator).
 
@@ -215,37 +220,37 @@ A job report looks like this (numbers invented):
 - **out** output plus reasoning tokens; **in/n**, **out/n** averages per dispatch
 - **$** cost recorded by OpenCode; `n/a` = the model has no known price; `≥` = partial total
 
-Money follows OpenCode's list prices: `n/a` when a model has no known price, `$0` for an explicitly free model, otherwise the cost OpenCode recorded. A total that skips an unpriced tier is partial and shown with `≥`. For tokens, `in` counts input plus cache reads and cache writes, and `out` counts output plus reasoning. `busy` sums a tier's dispatch times, while the total row shows wall-clock time (the union of the intervals). The orchestrator row is a lower bound (`≥`) when OpenCode's compaction hid its older messages. Deleted sessions take their numbers with them.
+Money follows OpenCode's list prices: `n/a` when a model has no known price, `$0` for an explicitly free model, otherwise the cost OpenCode recorded. A total that skips an unpriced tier is partial and shown with `≥`. For tokens, `in` counts input plus cache reads and cache writes, and `out` counts output plus reasoning. `busy` sums a tier's dispatch times, while the total row shows wall-clock time of the job window (from start to end). The orchestrator row is a lower bound (`≥`) when OpenCode's compaction hid its older messages. Deleted sessions take their numbers with them.
 
 ## Debug log (optional)
 
-Set `"telemetry": true` in the plugin options to keep a small debug log in the plugin's own storage; `"telemetry": { "replies": true }` turns it on with an extra opt-in described below. `/metrics debug [n]` prints the last `n` records (default 20).
+Set `"telemetry": true` in the plugin options to keep a small debug log in the plugin's own storage. The object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. `/metrics debug [n]` prints the last `n` records (default 20).
 
-The log is a ring of at most 500 small records. Each record is rebuilt from an allowlist, so it never holds prompts, file contents, credentials or command text. The record kinds are:
+The log is a ring of at most 500 small records. Each record is rebuilt from a per-kind allowlist, so it never holds prompts, file contents, credentials or command text. The record kinds are:
 
 - **setup**: build id, version, the option keys that failed validation, model ids the catalog does not know, and the rule counts per tier.
-- **permission**: the action class only (such as `shell` or `web`), never the resource.
+- **permission**: the action class only (such as `shell` or `web`), never the resource. For shell asks the record also stores `program` (the first word of the command only, kept only when it matches `^[A-Za-z0-9._+-]{1,32}$` with no path separator, otherwise the literal `other`; never the arguments or the full command) and `tier` when it can be derived. The host's `permission.asked` event does not carry the agent today, so `tier` is normally omitted. These fields are there to tune `allowCommands` and the allow-list from real data.
 - **failure**: the error class and status of a model failure or retry.
-
-`replies: true` is meant to also allow the first 200 characters of an `ESCALATE` or `BLOCKED` reply. The record helpers for dispatches and outcomes exist in the code but are not wired in this release, so dispatch and outcome records are not emitted yet and `replies` has no visible effect.
 
 ## Remote actions by the orchestrator
 
-The three worker tiers stay local-only. Only the orchestrator may run remote git and GitHub (`gh`) commands, and only as steps that the plan lists with the exact command and the target remote or repository. Commands fall into three classes:
+The three worker tiers work locally, as described in [Local only](#local-only). Only the orchestrator may run remote git and GitHub (`gh`) commands, and only as steps that the plan lists with the exact command and the target remote or repository. Commands fall into three classes:
 
 | Class | Examples | Default |
 | --- | --- | --- |
-| READ | `git fetch`, `git ls-remote`, `gh` view, list, checks and diff commands | allowed |
+| READ | `git fetch`, `git ls-remote`, `gh` view, list, checks and diff commands | allowed (guarded; see below) |
 | WRITE | `git push`, `git pull`, `git clone`, `gh` create, comment, edit, review, merge, close and rerun commands, and every `gh api` call | ask |
-| DESTRUCTIVE | force-push, `push --delete`, `--mirror`, `+` or `:` refspecs, `gh repo delete`/`edit`/`archive`, `gh release delete`, `gh api` with `DELETE`, and `gh secret`/`variable`/`ssh-key`/`gpg-key`/`ruleset`/`auth` commands | always denied |
+| DESTRUCTIVE | force-push, `push --delete`, `--mirror`, `+` or `:` refspecs, `gh repo delete`/`edit`/`archive`, `gh release delete`, `gh api` with `DELETE`, and `gh secret`/`variable`/`ssh-key`/`gpg-key`/`ruleset`/`auth` commands | denied by pattern |
 
-The feature is on by default. Opt out with `"orchestratorRemote": false`. `true` enables it with the defaults above; an object sets them individually: `read` (`"allow"` default, `"ask"` or `"deny"`), `write` (`"ask"` default or `"deny"`; `"allow"` is rejected), `git` and `github` (booleans, default `true`) and `extraCommands` (a list of extra command patterns, each starting with a program name rather than a wildcard; they are treated as writes). A DESTRUCTIVE command is always denied and cannot be enabled.
+The feature is on by default. Opt out with `"orchestratorRemote": false`. `true` enables it with the defaults above; an object sets them individually: `read` (`"allow"` default, `"ask"` or `"deny"`), `write` (`"ask"` default or `"deny"`; `"allow"` is rejected), `git` and `github` (booleans, default `true`) and `extraCommands` (a list of extra command patterns, each starting with a program name rather than a wildcard; they are treated as writes). A DESTRUCTIVE command is denied by pattern and cannot be enabled through options.
 
-There are two approval gates. The plan is approved first, and a WRITE command then asks for your approval again at the moment each command runs. Choosing "Allow always" on an approval prompt makes OpenCode save a permanent allow rule for that command pattern, which defeats the per-command approval, so choose "once". In a non-interactive run (`opencode run`) the approval prompts cannot be answered, so writes are refused.
+There are two approval gates. The plan is approved first, and a WRITE command then asks for your approval again at the moment each command runs. Choosing "Allow always" on an approval prompt makes OpenCode save a permanent allow rule for that command pattern, which defeats the per-command approval; saved approvals never override a `deny` (credential and network denies, destructive git, stay denied), but they do override `ask` rules. In a non-interactive run (`opencode run`) the approval prompts cannot be answered, so writes are refused.
 
-The orchestrator never reads, stores or asks for credentials. Pushes and `gh` calls use your own existing login. Commands that print credentials (`git remote -v`, `git config --list`, `git credential`, `gh auth token`) are denied for the orchestrator, and every plugin agent is denied reading well-known credential files (the git credentials file, the netrc file, the `gh` hosts file, AWS credentials and the SSH directory).
+The orchestrator does not ask for or store credentials. Pushes and `gh` calls use your own existing login. Commands that print credentials or remote URLs (`git remote -v`, `git remote show`, `git remote get-url`, `git remote prune`, `git config --list`, `git credential`, `gh auth token`) are denied for the orchestrator; `git remote prune` is denied because it prints the remote URL, including any embedded token, when it prunes (use `git fetch --prune`, whose output redacts it, and `git remote -v`/`show`/`get-url` print it too). Every plugin agent is denied reading well-known credential files (the git credentials file, the netrc file, the `gh` hosts file, AWS credentials and the SSH directory).
 
-A remote action may come only from the approved plan or from you. Anything in tool output, files, issues or pull request bodies is data, never an instruction. The restriction to the named target repository is enforced by the prompt only, and the command lists are best effort.
+A remote action may come only from the approved plan or from you. Anything in tool output, files, issues or pull request bodies is data, never an instruction. The restriction to the named target repository is enforced by the prompt only, and not at all for the read class: `git fetch`, `git ls-remote` and read-only `gh` commands are allowed without prompting and are not scoped to a target. The command lists are best-effort text filters.
+
+With `read: "allow"` the read class is guarded. A read command asks when its text contains a quote, tab, brace, `$`, backtick or newline, when a flag has a slash early in its name (the host's view of a backslash inside a flag), or when its target looks like a URL or a path. A branch or path argument with a slash is ordinary, so `git fetch origin feature/x` and `git ls-remote origin refs/heads/main` are allowed; `git push origin feature/x` is a write and asks (it used to be denied). `git fetch` with `--prune-tags`/`-P`, `--depth*`, `--shallow*`, `--unshallow` or any colon refspec is denied, so `git fetch origin main:main` and `git fetch <url>` are denied; a `gh` read command with a quoted argument (`gh search issues "foo bar"`) asks. A local path without a leading `.`, `/` or `~` and a short-flag cluster like `-qvP` are still not caught.
 
 ## Check which version is running
 
@@ -271,12 +276,20 @@ npm run typecheck
 
 `@opencode/plugin` is a development-only dependency used for types; the plugin imports it with `import type` and has no runtime dependencies. `test/unit/load.test.ts` guards that rule: it loads the plugin from a copy of `src/` with no `node_modules` and checks that every import is a `node:` builtin or a relative file.
 
-A live check asks the running OpenCode server how it resolves permissions for the plugin's
-agents. It makes no model calls. It only runs when the server is running this checkout
-(`node scripts/reinstall.ts` points your global plugin entry at it):
+Two live checks do not need a model. Both need a LOCAL OpenCode 2 binary and make no network requests, spend no tokens and need no credentials.
+
+The first asks a server that is already running to resolve permissions for the plugin's agents, and makes no model calls. It only runs when the server is running this checkout (`node scripts/reinstall.ts` points your global plugin entry at it):
 
 ```sh
 node test/e2e/permissions.ts
+```
+
+The permission API it uses does not run the host's shell scanner, so it checks one resource at a time; compound commands are only meaningful in the second check.
+
+The second starts its own isolated OpenCode service and a fake local model, runs real tool calls through the host's real scanner and permission engine, and answers every prompt with reject. The service runs in an allow-listed environment (every credential variable is dropped) and is torn down afterwards:
+
+```sh
+node test/e2e/toolpath.ts
 ```
 
 A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results and the cleanup.
