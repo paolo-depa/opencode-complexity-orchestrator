@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Do not report security problems here.** If the report is about a way to leak credentials, run a write or destructive command without approval, make a worker tier act remotely, or get broader permissions than configured, use the repository's Security tab and "Report a vulnerability" instead; see SECURITY.md.
+        **Do not report security problems here.** If the report is about a vulnerability in the plugin's own code, use the repository's Security tab and "Report a vulnerability" instead; see SECURITY.md.
 
   - type: input
     id: plugin-version

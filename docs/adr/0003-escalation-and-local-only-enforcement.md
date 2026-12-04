@@ -1,12 +1,12 @@
 # Workers escalate instead of attempting; local-only is enforced by permissions plus prompts
 
-Status: the orchestrator's remote allowance is covered by [ADR 0005](0005-orchestrator-remote-allowance.md).
+Status: the orchestrator's remote allowance (ADR 0005) and the local-only enforcement section below are superseded by [ADR 0011](0011-subagents-behave-as-vanilla-agents.md); the escalation part still applies. Later changes to the orchestrator and tier rules are in [ADR 0012](0012-delegation-rules-and-lean-startup.md).
 
 A tier that judges a task to be above its complexity must make no edits and reply with an escalation, and the orchestrator must show a new plan and wait for approval before re-dispatching. Cheaper models under-estimate, so the prompts tell them to prefer the higher complexity when unsure; a wrong escalation costs little, while a wrong edit costs a lot.
 
 ## Local-only enforcement
 
-"Workers work locally only" is enforced by the prompt only: each tier is told never to touch anything remote and to answer `BLOCKED` when a task would need it. The worker tiers register no permission rules of their own except two structural denies (they may not launch subagents or call the complexity job tool). Everything else resolves to OpenCode's base policy plus the user's own global and project permission rules, which append to the agent rules. A tier can therefore do whatever an ordinary OpenCode agent can do in that project, unless the user's own rules ask about or deny it. A command refused by those rules ends the step as `BLOCKED: command not permitted - <command>`, never as an Escalation.
+Superseded by [ADR 0011](0011-subagents-behave-as-vanilla-agents.md): the worker prompts no longer enforce a local-only rule, so a tier may use the network like any OpenCode agent. The worker tiers register no permission rules of their own except the structural ones orchestration needs. Everything else resolves to OpenCode's base policy plus the user's own global and project permission rules, which append to the agent rules. A tier can therefore do whatever an ordinary OpenCode agent can do in that project, unless the user's own rules ask about or deny it. A command refused by those rules ends the step as `BLOCKED: command not permitted - <command>`, never as an Escalation.
 
 ## Fail closed
 
@@ -20,7 +20,7 @@ Originally the tiers had deny/ask rules for the web tools and network shell comm
 
 ## Host facts that still apply
 
-Verified on OpenCode 2.4.3. These facts limit the orchestrator's guards in `src/remote.ts`.
+Verified on OpenCode 2.4.3. These host facts still apply.
 
 - The host rewrites backslashes to slashes in both the pattern and the command, so a backslash cannot be matched. The guards cover one-slash spellings; two or more backslashes inside one name or flag are not recognised, so `git push --f\orce` drops from deny to ask for the orchestrator.
 - The host scanner splits `;`, `&&`, `||`, `|`, `&`, newline, subshells and brace groups, and extracts `$()` and `<()` bodies. It analyses `eval`, `bash -c` and heredocs as one resource.

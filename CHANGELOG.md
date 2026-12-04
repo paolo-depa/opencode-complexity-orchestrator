@@ -4,6 +4,33 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+### Added
+- `/self-assessment` command (forms: latest job, `job <n>`, `session [id]`): the orchestrator writes a compact read-only assessment of job splitting, tier fit, tier efficiency, overhead and configuration, from the metrics plus one line per dispatch and a few computed numbers; on an open job it ends with a decision hint at a gate. Nothing is stored.
+
+### Changed
+- **BREAKING:** subagents and the orchestrator now behave like vanilla OpenCode agents: the plugin no longer restricts them to local work or to the named files, and registers permission rules only where orchestration needs them (the tiers cannot call the metrics job tool; the orchestrator has no shell and cannot edit, and may call only the three tiers). Their shell, web and file access follow the host defaults and your own permission rules; the human is no longer asked to approve remote actions on the plugin's behalf.
+- The plan no longer has a "Remote actions" table; workers do their own network, git and package steps.
+- The plugin's agents no longer carry the `ask` rule for versioned skills (`skill *@sha256:*`) that the vanilla `build`, `general` and `explore` agents do not have, so a versioned skill, such as one from an MCP server, no longer asks for approval.
+- The worker tiers do not delegate: they carry no `subagent` rules and no delegation text. A live check on OpenCode 2.4.4 showed the host refuses a tier's subagent call at its default nesting depth.
+- **BREAKING:** the orchestrator has no shell and cannot edit; it delegates every edit and shell command, including `git status`, tests and builds, to a subagent.
+- A re-plan that only splits a task is re-dispatched without asking and listed in the final report; every escalation re-plan and every Quota-stop choice still asks for approval.
+- The `/metrics` relay instruction now travels in the posted message, like `/self-assessment`'s rubric, instead of in the orchestrator's system prompt.
+- The opt-in debug log keeps only failure records (model failures and retries).
+
+### Removed
+- **BREAKING:** the `orchestratorRemote` option and the orchestrator's remote allowance (READ, WRITE and DESTRUCTIVE command classes, credential and web denies, the read guards) are removed; `orchestratorRemote` is now an unknown-option error, so delete it from the plugin entry.
+- The local-only rule in the tier and orchestrator prompts is removed.
+- Option values, model ids, overrides and report labels are no longer sanitised for control or bidi characters (the `printable` helper and the character checks in option parsing are removed); they are used as given.
+- The `test/e2e/toolpath.ts` live check and its fake model `test/e2e/mock-model.ts` are removed; `test/e2e/run.sh` (a manual run with your own models) and the unit tests remain.
+- **BREAKING:** the mandatory cleanup dispatch at the end of a job; each worker now deletes the temporary files it created, and the report has no cleanup column.
+- The model-catalog polling and the startup validation of bound model ids; a mistyped id now fails at the first dispatch to that tier with the host's own error, and SETUP NEEDED mode is used only for option-format errors.
+- **BREAKING:** the `scripts/` reinstall tooling.
+- The `setup` and `permission` debug record kinds; the debug log now holds only failure records.
+
+### Documentation
+- README documents `/self-assessment`, and ADR 0010 records the decision.
+- ADR 0011 records the decision; ADR 0005 is superseded and ADR 0003's local-only part is superseded.
+
 ## [0.1.1-rc.2] - 2026-12-04
 
 ### Added

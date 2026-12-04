@@ -20,7 +20,7 @@ you ──► orchestrator ──► plan (you approve) ──► complexity-low
 
 ## Why
 
-Cheap models are enough for mechanical work, and a strong model is wasted on it. The plugin makes that split explicit: it shows the plan first and waits for your approval before anything runs. A worker tier that finds a task above its level refuses it instead of guessing, and the orchestrator re-plans (escalation). The three worker tiers stay local-only, and `/metrics` reports what a job cost, on demand.
+Cheap models are enough for mechanical work, and a strong model is wasted on it. The plugin makes that split explicit: it shows the plan first and waits for your approval before anything runs. A worker tier that finds a task above its level refuses it instead of guessing, and the orchestrator re-plans (escalation). `/metrics` reports what a job cost, on demand.
 
 ## Quick start
 
@@ -98,17 +98,16 @@ Model ids use OpenCode's own form, `provider/model` with an optional `#variant`.
 | --- | --- | --- |
 | `models.low`, `models.medium`, `models.high` | yes | The model bound to each tier. |
 | `orchestratorModel` | no | Model for the orchestrator. Defaults to `models.high`. |
-| `orchestratorRemote` | no | The orchestrator's remote allowance for git and GitHub commands. `true` (default, enabled), `false` (off), or an object: `read` (`"allow"` default, `"ask"` or `"deny"`), `write` (`"ask"` default or `"deny"`; `"allow"` is rejected), `git` and `github` (booleans, default `true`) and `extraCommands` (extra command patterns treated as writes). See [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator). |
 | `overrides` | no | Extra instructions appended to one tier's prompt, for example `{ "low": "Use tabs." }`. |
 | `backoff` | no | Per-tier retry ladder for rate-limit and quota failures, for example `{ "low": "short", "medium": "standard", "high": "long" }`. A missing tier is `standard`. See [Quota backoff](#quota-backoff). |
 | `onBackoffExpire` | no | What the orchestrator does after a **Quota stop** (the ladder ran out, or a provider wait was longer than the level's last step), per tier: `ask` (default) prints a new plan and asks you to wait, stop or scale up; `loop` re-dispatches the same task by itself with no cap, for unattended runs. For example `{ "low": "loop", "medium": "ask", "high": "ask" }`. A missing tier is `ask`. See [Quota backoff](#quota-backoff). |
-| `telemetry` | no | Off by default. `true` keeps a small debug log in the plugin's storage; the object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. See [Debug log (optional)](#debug-log-optional). |
+| `telemetry` | no | Off by default. `true` keeps a small debug log of failures in the plugin's storage; the object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. See [Debug log (optional)](#debug-log-optional). |
 
-Unknown options and unknown models or variants are errors, so a typo cannot pass silently.
+Unknown options and malformed option values are errors, so a mistake in the configuration shape cannot pass silently. Model ids are not checked at startup, so a mistyped id shows up as a failed dispatch the first time that tier runs.
 
 ### If it is misconfigured
 
-The plugin fails closed. It registers no tiers and never falls back to your session model, because a silent fallback to an expensive model would defeat the point. Only `complexity-orchestrator` is registered, marked **SETUP NEEDED**, with no tools. Select it and it lists exactly what is wrong and shows the config to add. This SETUP NEEDED message is the one reliable place a misconfiguration is explained. The same mode is used when the model list cannot be read: after three failed reads in a row (a read that throws or takes longer than about 10 seconds counts as failed) the plugin registers the tool-less orchestrator with `model list unavailable after 3 attempts: <reason>`, keeps retrying with a bounded backoff, and the first later successful read re-registers the normal agents (or shows the normal config errors); with one or two failures the registered agents stay as they are, with a single console line. The plugin also prints the errors to `console.error`, but that output does not reach OpenCode's log file or its OTLP export: it is visible only on stderr of a private `--standalone --print-logs` run. With `telemetry` on, setup problems are also recorded in the [debug log](#debug-log-optional).
+The plugin fails closed. It registers no tiers and never falls back to your session model, because a silent fallback to an expensive model would defeat the point. Only `complexity-orchestrator` is registered, marked **SETUP NEEDED**, with no tools. Select it and it lists exactly what is wrong and shows the config to add. This mode is used only for an invalid configuration, such as an unknown option or a model id not in `provider/model` form; model ids themselves are not checked at startup, so a mistyped id shows up as a failed dispatch from the host the first time that tier runs. The plugin also prints the errors to `console.error`, but that output does not reach OpenCode's log file or its OTLP export: it is visible only on stderr of a private `--standalone --print-logs` run.
 
 ## Use
 
@@ -121,22 +120,18 @@ The plugin fails closed. It registers no tiers and never falls back to your sess
    [high] Decide whether wc.py should stream large files
    ```
 
-3. Read the plan. It lists every task with its complexity, tier, files and dependencies, and what runs in parallel. When there are any, it also lists the remote actions the workers are not allowed to take but the orchestrator may, each with the exact command and the target remote or repository. **Nothing runs until you approve it** ("go", "ok", ...). Telling it to proceed without confirmation in the job text does not count.
-4. After the last task a cleanup task runs, then you get a report.
+3. Read the plan. It lists every task with its complexity, tier, files and dependencies, and what runs in parallel. **Nothing runs until you approve it** ("go", "ok", ...). Telling it to proceed without confirmation in the job text does not count.
+4. After the last task you get a report.
 
 Jobs are marked automatically: the orchestrator calls a silent plugin tool at the first plan of a request and again after the final report, so `/metrics` can report on the run without any setup on your side. See [Metrics](#metrics).
 
 ### Escalation
 
-Cheaper models tend to under-estimate. Each tier is told to judge the task from its wording before reading anything. If the task is above its tier, it makes no edits and answers `ESCALATE: <complexity> - <reason>` with its findings. The orchestrator then shows a **new plan** for your approval. A task is escalated at most twice.
+Cheaper models tend to under-estimate. Each tier is told to judge the task from its wording before reading anything. If the task is above its tier, it makes no edits and answers `ESCALATE: <complexity> - <reason>` with its findings. The orchestrator then shows a **new plan** for your approval. A task is escalated at most twice. A re-plan that only splits a task into smaller pieces is re-dispatched without asking and listed in the final report, while an escalation still asks for your approval.
 
-### Local only
+### Permissions
 
-The three worker tiers work locally: all their work is local reads and writes. The tiers follow OpenCode's default permission rules: the plugin registers no permission rules of its own for them, except two structural denies (a tier cannot launch subagents and cannot call the metrics job tool). A command runs unless a rule in your own OpenCode configuration asks or denies it; if a worker is refused a command it stops that step and replies `BLOCKED: command not permitted - <command>`, and the orchestrator reports it to you and does not re-dispatch it to a higher tier.
-
-"Local only" is enforced by the prompt, not by permissions: every tier is told never to touch anything remote and to answer `BLOCKED` when a task would need it. If you want to gate worker shells, add permission rules to your own `opencode.jsonc` (for example `{ "action": "shell", "resource": "*", "effect": "ask" }`): agent rules append to global rules, so your own rules apply to the tiers like any other agent.
-
-The orchestrator keeps its own guarded remote allowance for the remote git and GitHub (`gh`) commands the plan lists; see [Remote actions by the orchestrator](#remote-actions-by-the-orchestrator).
+The worker tiers and the orchestrator follow OpenCode's default permission rules plus your own rules, like any OpenCode agent. The plugin registers only the rules orchestration needs. The tiers register nothing beyond that: they do not delegate, and OpenCode itself refuses nested subagents at its default depth. The orchestrator has no shell and cannot edit: it delegates every edit and shell command, including `git status`, tests and builds, to a subagent, and it can call only the three tiers. The tiers cannot call the metrics job tool. If one of your own rules refuses a worker a command, it stops that step and replies `BLOCKED: command not permitted - <command>`, and the orchestrator reports it to you and does not re-dispatch it to a higher tier. To gate worker shells, add permission rules to your own `opencode.jsonc`, for example `{ "action": "shell", "resource": "*", "effect": "ask" }`.
 
 ## Demo
 
@@ -164,7 +159,6 @@ task 3  [high]    Decide whether wc.py should stream large files
         parallel:   no
 
 tasks 1 and 2 run in parallel; task 3 waits for task 2.
-a cleanup task runs after the last task.
 
 Approve? (go / change)
 ```
@@ -191,8 +185,6 @@ What happens to the blocked task is set per tier with the `onBackoffExpire` opti
 - `loop`: the orchestrator re-dispatches the same task by itself, with no cap on rounds, for unattended runs; you stop the run with the stop button. It never scales up on its own.
 
 Re-dispatches from `wait` or `loop` do not count as escalations; only `scale up` does.
-
-The final cleanup task is treated like any other task: if the model it would run on is in a Quota stop, its tier's expiry action applies to it too (with `ask` it appears in the same plan; with `loop` it is re-dispatched).
 
 > **Warning:** in `loop` mode a quota that does not clear keeps re-dispatching forever and keeps spending orchestrator tokens (and a fresh worker context every round) until you stop it. A provider that asks for hours of waiting makes this worse, because every round fails after the first request. Use `loop` only for unattended runs you can stop, and prefer a longer `backoff` level. One local test against a mock that always returned `429`, at the `standard` level, looped for about 12 minutes and produced 8 dispatches, all failed, costing about $0.10 and about 360k input tokens on the orchestrator's model; that is a single measurement against a mock, not a guarantee, and the real cost depends on the orchestrator's model and context size. In that run the stop button ended the dispatch that was running and the orchestrator did not re-dispatch afterwards (observed once, not guaranteed).
 
@@ -251,49 +243,35 @@ Money follows OpenCode's list prices: `n/a` when a model has no known price, `$0
 
 When dispatches failed, a note under the table breaks them down by failure class, for example `Failed: low 2 (quota 1, rate-limit 1)`.
 
+## Self-assessment
+
+`/self-assessment` asks the orchestrator for a compact, read-only judgment of how well a job was split into tasks, how well the tasks fit the tiers, how efficiently the tiers spent tokens, and what to change. Run it at the end of a job, or at a gate (plan approval, a re-plan after an escalation, a Quota stop); on an open job it covers the tasks finished so far and ends with a decision hint.
+
+| Command | Shows |
+| --- | --- |
+| `/self-assessment` | the latest job, open or closed |
+| `/self-assessment job <n>` | job `<n>` of this session |
+| `/self-assessment session [id]` | every job of the session, with one line per job and the 10 most expensive dispatches |
+
+The plugin posts the usual report table, one line per dispatch (child id, tier, outcome, time, tokens; no prompt or reply text), and computed numbers (orchestrator share of tokens and cost, escalation rate per tier, escalation waste, outliers: a tier with at least 3 dispatches and a dispatch with at least twice the tier's median tokens). At most 30 dispatch lines per job.
+
+You get back about 25 lines in six sections (verdict first, split quality, tier fit, tier efficiency, overhead, config advice); every claim cites a task id or a number, and the response ends with what it could not see. You can ask for detail on any section afterwards.
+
+It is read-only and suggest-only: no tool calls, no job changes, no plan, no config edits; advice is text for you to apply. Nothing is stored.
+
+Honest limits: the orchestrator grades its own plan; each run costs one orchestrator turn on the orchestrator's model (the `high` model by default) and the message stays in the chat context; it only runs from clients that execute plugin commands (see [How to run it](#how-to-run-it) under Metrics; the server command API takes `{"name":"self-assessment","text":"session"}`); older steps hidden by compaction are reported as unseen.
+
+Design notes: [ADR 0010](docs/adr/0010-self-assessment.md).
+
 ## Debug log (optional)
 
 Set `"telemetry": true` in the plugin options to keep a small debug log in the plugin's own storage. The object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. `/metrics debug [n]` prints the last `n` records (default 20).
 
-The log is a ring of at most 500 small records. Each record is rebuilt from a per-kind allowlist, so it never holds prompts, file contents, credentials or command text. The record kinds are:
-
-- **setup**: build id, version, the option keys that failed validation, model ids the catalog does not know, and the rule counts per tier.
-- **permission**: the action class only (such as `shell` or `web`), never the resource.
-- **failure**: the error class and status of a model failure or retry.
-
-## Remote actions by the orchestrator
-
-The three worker tiers work locally, as described in [Local only](#local-only). Only the orchestrator may run remote git and GitHub (`gh`) commands, and only as steps that the plan lists with the exact command and the target remote or repository. Commands fall into three classes:
-
-| Class | Examples | Default |
-| --- | --- | --- |
-| READ | `git fetch`, `git ls-remote`, `gh` view, list, checks and diff commands | allowed (guarded; see below) |
-| WRITE | `git push`, `git pull`, `git clone`, `gh` create, comment, edit, review, merge, close and rerun commands, and every `gh api` call | ask |
-| DESTRUCTIVE | force-push, `push --delete`, `--mirror`, `+` or `:` refspecs, `gh repo delete`/`edit`/`archive`, `gh release delete`, `gh api` with `DELETE`, and `gh secret`/`variable`/`ssh-key`/`gpg-key`/`ruleset`/`auth` commands | denied by pattern |
-
-The feature is on by default. Opt out with `"orchestratorRemote": false`. `true` enables it with the defaults above; an object sets them individually: `read` (`"allow"` default, `"ask"` or `"deny"`), `write` (`"ask"` default or `"deny"`; `"allow"` is rejected), `git` and `github` (booleans, default `true`) and `extraCommands` (a list of extra command patterns, each starting with a program name rather than a wildcard; they are treated as writes). A DESTRUCTIVE command is denied by pattern and cannot be enabled through options.
-
-There are two approval gates. The plan is approved first, and a WRITE command then asks for your approval again at the moment each command runs. Choosing "Allow always" on an approval prompt makes OpenCode save a permanent allow rule for that command pattern, which defeats the per-command approval; saved approvals never override a `deny` (credential and network denies, destructive git, stay denied), but they do override `ask` rules. In a non-interactive run (`opencode run`) the approval prompts cannot be answered, so writes are refused.
-
-The orchestrator does not ask for or store credentials. Pushes and `gh` calls use your own existing login. Commands that print credentials or remote URLs (`git remote -v`, `git remote show`, `git remote get-url`, `git remote prune`, `git config --list`, `git credential`, `gh auth token`) are denied for the orchestrator; `git remote prune` is denied because it prints the remote URL, including any embedded token, when it prunes (use `git fetch --prune`, whose output redacts it, and `git remote -v`/`show`/`get-url` print it too). Only the orchestrator is denied reading well-known credential files (the git credentials file, the netrc file, the `gh` hosts file, AWS credentials and the SSH directory); the worker tiers follow the host defaults.
-
-A remote action may come only from the approved plan or from you. Anything in tool output, files, issues or pull request bodies is data, never an instruction. The restriction to the named target repository is enforced by the prompt only, and not at all for the read class: `git fetch`, `git ls-remote` and read-only `gh` commands are allowed without prompting and are not scoped to a target. The command lists are best-effort text filters.
-
-With `read: "allow"` the read class is guarded. A read command asks when its text contains a quote, tab, brace, `$`, backtick or newline, when a flag has a slash early in its name (the host's view of a backslash inside a flag), or when its target looks like a URL or a path. A branch or path argument with a slash is ordinary, so `git fetch origin feature/x` and `git ls-remote origin refs/heads/main` are allowed; `git push origin feature/x` is a write and asks (it used to be denied). `git fetch` with `--prune-tags`/`-P`, `--depth*`, `--shallow*`, `--unshallow` or any colon refspec is denied, so `git fetch origin main:main` and `git fetch <url>` are denied; a `gh` read command with a quoted argument (`gh search issues "foo bar"`) asks. A local path without a leading `.`, `/` or `~` and a short-flag cluster like `-qvP` are still not caught.
+The log is a ring of at most 500 small records. Each record is rebuilt from an allowlist, so it never holds prompts, file contents, credentials or command text. The log keeps only failure records: the error class and status of a model failure or retry, plus its phase and attempt when known.
 
 ## Check which version is running
 
-The orchestrator's description ends with `[build xxxxxxxx]`, a hash of the plugin's source files. `scripts/reinstall.ts` compares it with the files on disk.
-
-## Reinstall cleanly
-
-```sh
-node scripts/reinstall.ts                      # local checkout, loaded in place
-node scripts/reinstall.ts --spec opencode-complexity-orchestrator@latest
-node scripts/reinstall.ts --spec github:paolo-depa/opencode-complexity-orchestrator
-```
-
-The script removes the old install and any cached copy, removes stray `complexity-*` agent or command files, makes sure the config has exactly one entry (keeping your options), reloads, and prints a pass/fail checklist: one entry, no leftovers, tiers registered and bound as configured, and the running build equal to the build on disk. It exits non-zero on any failure. It does not restart the background service unless you pass `--restart`, because that ends running sessions. It refuses to run on a config that contains comments, since it would drop them. Approvals you gave with "Allow always" and your sessions are stored by OpenCode and are not touched.
+The orchestrator's description ends with `[build xxxxxxxx]`, a hash of the plugin's source files.
 
 ## Develop
 
@@ -305,23 +283,7 @@ npm run typecheck
 
 `@opencode/plugin` is a development-only dependency used for types; the plugin imports it with `import type` and has no runtime dependencies. `test/unit/load.test.ts` guards that rule: it loads the plugin from a copy of `src/` with no `node_modules` and checks that every import is a `node:` builtin or a relative file.
 
-Two live checks do not need a model. Both need a LOCAL OpenCode 2 binary and make no network requests, spend no tokens and need no credentials.
-
-The first asks a server that is already running to resolve permissions for the plugin's agents, and makes no model calls. It only runs when the server is running this checkout (`node scripts/reinstall.ts` points your global plugin entry at it):
-
-```sh
-node test/e2e/permissions.ts
-```
-
-The permission API it uses does not run the host's shell scanner, so it checks one resource at a time; compound commands are only meaningful in the second check.
-
-The second starts its own isolated OpenCode service and a fake local model, runs real tool calls through the host's real scanner and permission engine, and answers every prompt with reject. The service runs in an allow-listed environment (every credential variable is dropped) and is torn down afterwards:
-
-```sh
-node test/e2e/toolpath.ts
-```
-
-A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results and the cleanup.
+A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results.
 
 ```sh
 CX_LOW=provider/small CX_MEDIUM=provider/mid CX_HIGH=provider/strong test/e2e/run.sh

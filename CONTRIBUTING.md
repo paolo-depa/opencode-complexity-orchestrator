@@ -25,7 +25,7 @@ npm run typecheck
 node --test test/unit/config.test.ts
 ```
 
-Existing code is in `src/`, unit tests in `test/unit/`. A live permission check (`node test/e2e/permissions.ts`) and a manual end-to-end run (`test/e2e/run.sh`) are described in the README's Develop section; both are optional for a change, and the end-to-end run uses your own models and costs tokens.
+Existing code is in `src/`, unit tests in `test/unit/`. A manual end-to-end run (`test/e2e/run.sh`) is described in the README's Develop section; it is optional for a change, and it uses your own models and costs tokens.
 
 ## Code and tests
 

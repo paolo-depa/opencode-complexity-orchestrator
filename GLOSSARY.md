@@ -25,7 +25,7 @@ The user's choice of model for a tier, written as `provider/model` or `provider/
 _Avoid_: Mapping, assignment
 
 **Orchestrator**:
-The primary agent that plans, asks for approval, dispatches tasks to tiers and reports. It never edits files itself, and it may run remote git and GitHub commands only within its remote allowance.
+The primary agent that plans, asks for approval, dispatches tasks to tiers and reports. It never edits files itself.
 _Avoid_: Coordinator, manager, router
 
 **Plan**:
@@ -33,7 +33,7 @@ The table the orchestrator shows before any work starts: each task with its comp
 _Avoid_: Proposal, breakdown
 
 **Plan exhausted**:
-The state in which every task of a job, including re-planned ones and the cleanup, has reached a terminal state and the final report has been given. It is what ends a job.
+The state in which every task of a job, including re-planned ones, has reached a terminal state and the final report has been given. It is what ends a job.
 _Avoid_: Done, finished
 
 **Escalation**:
@@ -44,32 +44,12 @@ _Avoid_: Handoff, bounce, failure
 One task sent to one tier, as one child session. A task that escalates and is sent again counts as two dispatches.
 _Avoid_: Call, invocation, run
 
-**Local-only rule**:
-The rule that binds the worker tiers: they do all their work as local reads and writes, and anything that needs the network or changes remote state is answered `BLOCKED`, not attempted. It is enforced by the prompt, not by permissions: the tiers follow the host's default policy.
-_Avoid_: Offline mode, sandbox
-
-**Remote allowance**:
-What the orchestrator may do on remotes: which classes of remote action it may run freely, must ask the user about, or may never run.
-_Avoid_: Remote policy, network permissions
-
-**Remote action**:
-A command that reaches a git remote or GitHub, such as a fetch, a push or a pull request.
-_Avoid_: Network call, online action
-
-**Shape guard**:
-A rule that makes a command containing a character which can hide a word or start a second command (`$(`, backtick, `<(`/`>(`, `${`, `$'`, `$"`, an empty quote pair, a tab, a slash followed by a newline) ask. Today it applies to the orchestrator's read class. It matches the text the host sees, which has no backslash: the host rewrites every backslash to a slash before matching, so the guard covers the spellings that result (for example `./.` for a backslash-built `..`) instead.
-_Avoid_: Metacharacter filter, injection check
-
 **Blocked reply**:
 The reply `BLOCKED: command not permitted - <command>` a worker gives when a shell command is refused by a permission rule. It is not an Escalation, and the orchestrator does not re-dispatch it to a higher tier.
 _Avoid_: Permission error, refusal escalation
 
-**Leftovers**:
-Temporary files that a worker's own run created and that are not part of the deliverable, such as caches and backups.
-_Avoid_: Garbage, artifacts
-
 **Backoff ladder**:
-The list of waits a worker makes, one per retry, when its model answers with a rate-limit or quota error. A retry that would exceed the ladder, or a provider that asks for a longer wait than the ladder's last step, ends the retrying so the failure reaches the orchestrator, which asks the user before moving the task to a higher tier.
+The list of waits a worker makes, one per retry, when its model answers with a rate-limit or quota error. A retry that would exceed the ladder, or a provider that asks for a longer wait than the ladder's last step, ends the retrying so the failure reaches the orchestrator, which then acts per the Expiry action.
 _Avoid_: Retry policy, throttle
 
 **Backoff level**:
@@ -85,7 +65,7 @@ What the orchestrator does after a Quota stop, set per tier: `ask` (the default)
 _Avoid_: Retry mode, fallback
 
 **Setup-needed mode**:
-The state in which the plugin registers only a tool-less orchestrator that explains what to fix, and no tier. It is entered when the configuration is invalid, or after three failed model-list reads in a row; a later successful read leaves it and re-registers the normal tiers.
+The state in which the plugin registers only a tool-less orchestrator that explains what to fix, and no tier. It is entered when the configuration is invalid.
 _Avoid_: Fallback, degraded mode
 
 **Build ID**:
