@@ -2,9 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { Plugin } from "@opencode/plugin"
 import {
-  collectSetup,
   fromFailure,
-  fromPermissionAsked,
   watchTelemetry,
 } from "../../../src/telemetry/collect.ts"
 import { createRingSink } from "../../../src/telemetry/log.ts"
@@ -102,113 +100,6 @@ function makeDeps(controller: AbortController, sleeps: number[], abortAfter: num
   }
 }
 
-// ---- collectSetup -------------------------------------------------------------------------------------------
-
-test("collectSetup keeps only option keys and never their values", () => {
-  const record = collectSetup({
-    buildId: "build-1",
-    version: "1.2.3",
-    optionErrors: [
-      'models.low: "secret/model" is not in provider/model form',
-      'orchestratorRemote.write must be "ask" or "deny" (never "allow": ...)',
-      'unknown option "x" (valid options: models, telemetry)',
-      'models.high: "SECRET-MODEL/abc" has an empty or malformed #variant',
-    ],
-    unknownModels: ["acme/known-id"],
-    rules: { low: 1, medium: 2, high: 3 },
-  })
-
-  assert.equal(record.kind, "setup")
-  if (record.kind !== "setup") return
-  assert.deepEqual(record.optionErrors, ["models.low", "orchestratorRemote.write", "unknown option", "models.high"])
-  assert.deepEqual(record.unknownModels, ["acme/known-id"])
-  assert.deepEqual(record.rules, { low: 1, medium: 2, high: 3 })
-
-  const serialized = JSON.stringify(record)
-  for (const marker of ["secret/model", "SECRET-MODEL", "valid options", '"x"']) {
-    assert.ok(!serialized.includes(marker), `record must not contain ${marker}`)
-  }
-})
-
-test("collectSetup keeps at most 20 option keys", () => {
-  const messages = Array.from({ length: 25 }, (_, i) => `models.slot${i}: "value-${i}" is not valid`)
-  const record = collectSetup({
-    buildId: "b",
-    version: "v",
-    optionErrors: messages,
-    unknownModels: [],
-    rules: { low: 1, medium: 2, high: 3 },
-  })
-  assert.equal(record.kind, "setup")
-  if (record.kind !== "setup") return
-  assert.equal(record.optionErrors.length, 20)
-  assert.equal(record.optionErrors[0], "models.slot0")
-  assert.equal(record.optionErrors[19], "models.slot19")
-  const serialized = JSON.stringify(record)
-  for (const marker of ["value-0", "value-19", "value-24"]) {
-    assert.ok(!serialized.includes(marker), `record must not contain ${marker}`)
-  }
-})
-
-// ---- fromPermissionAsked ------------------------------------------------------------------------------------
-
-test("fromPermissionAsked maps every built-in action class", () => {
-  const mapping: Array<[string, string]> = [
-    ["shell", "shell"],
-    ["read", "read"],
-    ["edit", "edit"],
-    ["webfetch", "web"],
-    ["websearch", "web"],
-    ["subagent", "subagent"],
-    ["complexity_job", "job-tool"],
-    ["something-else", "other"],
-  ]
-  for (const [action, expected] of mapping) {
-    const record = fromPermissionAsked({ sessionID: "s", action, effect: "ask" })
-    assert.equal(record.kind, "permission")
-    if (record.kind !== "permission") return
-    assert.equal(record.ruleClass, expected, `action ${action}`)
-  }
-})
-
-test("fromPermissionAsked carries the effect", () => {
-  const record = fromPermissionAsked({ sessionID: "s", action: "shell", effect: "deny" })
-  assert.equal(record.kind, "permission")
-  if (record.kind !== "permission") return
-  assert.equal(record.ruleClass, "shell")
-  assert.equal(record.effect, "deny")
-})
-
-test("fromPermissionAsked never records resources", () => {
-  const input = {
-    sessionID: "s",
-    action: "shell",
-    effect: "ask",
-    resources: ["/etc/SECRET-RESOURCE"],
-  } as unknown as Parameters<typeof fromPermissionAsked>[0]
-  const record = fromPermissionAsked(input)
-  assert.ok(!("resources" in record))
-  assert.ok(!JSON.stringify(record).includes("SECRET-RESOURCE"))
-})
-
-test("a shell ask records no program, tier or command text", () => {
-  const record = fromPermissionAsked({
-    sessionID: "s",
-    agent: "complexity-low",
-    action: "shell",
-    effect: "ask",
-    resources: ["npm install SECRET"],
-  } as Parameters<typeof fromPermissionAsked>[0])
-  assert.equal(record.kind, "permission")
-  if (record.kind !== "permission") return
-  assert.ok(!("program" in record))
-  assert.ok(!("tier" in record))
-  const serialized = JSON.stringify(record)
-  for (const marker of ["npm", "install", "SECRET", "program", "tier"]) {
-    assert.ok(!serialized.includes(marker), `must not store ${marker}: ${serialized}`)
-  }
-})
-
 // ---- fromFailure --------------------------------------------------------------------------------------------
 
 test("fromFailure maps the error type and optional status/attempt", () => {
@@ -260,14 +151,13 @@ test("watchTelemetry is assignable to the real event port type", () => {
   assert.equal(typeof _check, "function")
 })
 
-test("watchTelemetry writes one record of the right kind for each of the four events", async () => {
+test("watchTelemetry writes one failure record for each of the three failure events", async () => {
   const controller = new AbortController()
   const { sink, records } = makeSink()
   const sleeps: number[] = []
   const port = makeEventPort([
     {
       events: [
-        event("permission.asked", { sessionID: "s1", action: "shell", resources: ["/x/SECRET"] }, 1),
         event("session.step.failed", { sessionID: "s2", error: { type: "ProviderError", message: "SECRET" } }, 2),
         event("session.retry.scheduled", { sessionID: "s3", attempt: 2, error: { type: "RateLimit", status: 429 } }, 3),
         event("session.execution.failed", { sessionID: "s4", error: { type: "Unknown", status: 500 } }, 4),
@@ -282,31 +172,39 @@ test("watchTelemetry writes one record of the right kind for each of the four ev
     makeDeps(controller, sleeps, 1),
   )
 
-  assert.equal(records.length, 4)
+  assert.equal(records.length, 3)
   assert.deepEqual(
     records.map((r) => r.kind),
-    ["permission", "failure", "failure", "failure"],
+    ["failure", "failure", "failure"],
   )
-  const [permission, step, retry, execution] = records
-  assert.equal(permission.kind, "permission")
-  if (permission.kind === "permission") {
-    assert.equal(permission.ruleClass, "shell")
-    assert.equal(permission.effect, "ask")
-  }
-  assert.equal(step.kind, "failure")
-  if (step.kind === "failure") assert.equal(step.phase, "step")
-  assert.equal(retry.kind, "failure")
-  if (retry.kind === "failure") {
-    assert.equal(retry.phase, "retry")
-    assert.equal(retry.attempt, 2)
-    assert.equal(retry.status, 429)
-  }
-  assert.equal(execution.kind, "failure")
-  if (execution.kind === "failure") {
-    assert.equal(execution.phase, "execution")
-    assert.equal(execution.status, 500)
-  }
+  const [step, retry, execution] = records
+  assert.equal(step.phase, "step")
+  assert.equal(retry.phase, "retry")
+  assert.equal(retry.attempt, 2)
+  assert.equal(retry.status, 429)
+  assert.equal(execution.phase, "execution")
+  assert.equal(execution.status, 500)
   assert.ok(!JSON.stringify(records).includes("SECRET"))
+})
+
+test("a permission.asked event produces no record", async () => {
+  const controller = new AbortController()
+  const { sink, records } = makeSink()
+  const sleeps: number[] = []
+  const port = makeEventPort([
+    {
+      events: [event("permission.asked", { sessionID: "s", action: "shell", resources: ["/x/SECRET"] }, 1)],
+    },
+  ])
+
+  await watchTelemetry(
+    port as unknown as Plugin.Context["event"],
+    sink,
+    controller.signal,
+    makeDeps(controller, sleeps, 1),
+  )
+
+  assert.equal(records.length, 0)
 })
 
 test("watchTelemetry skips malformed and unrelated events", async () => {
@@ -316,11 +214,11 @@ test("watchTelemetry skips malformed and unrelated events", async () => {
   const port = makeEventPort([
     {
       events: [
-        event("permission.asked", null, 1),
+        event("permission.asked", null, 1), // no longer watched: unrelated
         event("permission.asked", "not-an-object", 2),
-        event("permission.asked", { action: "shell" }, 3), // no sessionID
-        event("permission.asked", { sessionID: "s", action: 5 }, 4), // bad action
-        event("session.step.failed", { sessionID: 7, error: { type: "E" } }, 5),
+        event("permission.asked", { action: "shell" }, 3),
+        event("permission.asked", { sessionID: "s", action: 5 }, 4),
+        event("session.step.failed", { sessionID: 7, error: { type: "E" } }, 5), // no string sessionID
         event("session.created", { sessionID: "s" }, 6), // unrelated type
         event("session.retry.scheduled", { sessionID: "s", attempt: 1, error: { type: "E" } }, 7), // valid
       ],
@@ -498,34 +396,9 @@ test("markers in every field of every record kind, and unlisted fields, never re
       '"__proto__":{"polluted":"SECRET-PROTO"},"constructor":{"prototype":{"polluted":"SECRET-CTOR"}}}',
   ) as object
 
-  // Allowlisted slots (ids, enums, counts) legitimately hold their values, so they carry no markers here; what
-  // must vanish is everything the allowlist does not name, including values the builders reduce to a key/class.
+  // Allowlisted slots (ids, enums) legitimately hold their values, so they carry no markers here; what must
+  // vanish is everything the allowlist does not name, including values the builders reduce to a class.
   const records: NewTelemetryRecord[] = [
-    // Option error values must be dropped to their key.
-    collectSetup({
-      buildId: "b",
-      version: "v",
-      optionErrors: [`models.low: "SECRET-PROMPT-TEXT" is not provider/model`, `unknown option "SECRET-EXTRA"`],
-      unknownModels: [],
-      rules: { low: 1, medium: 2, high: 3 },
-    }),
-    // The command text (in `resources`) and any extra fields are dropped; the record carries only the class.
-    fromPermissionAsked({
-      sessionID: "s",
-      agent: "complexity-low",
-      action: "shell",
-      effect: "ask",
-      ...(unlisted as object),
-      resources: ["npm install --token=SECRET-COMMAND-ARGS"],
-    } as Parameters<typeof fromPermissionAsked>[0]),
-    // A marker inside the command text never reaches the record, however it is shaped.
-    fromPermissionAsked({
-      sessionID: "s",
-      agent: "complexity-high",
-      action: "shell",
-      effect: "ask",
-      resources: ["SECRET-FIRSTWORD/x arg"],
-    } as Parameters<typeof fromPermissionAsked>[0]),
     // Error messages and response bodies must not be kept.
     fromFailure({
       sessionID: "s",
@@ -551,8 +424,6 @@ test("markers in every field of every record kind, and unlisted fields, never re
   // Raw records with the unlisted fields bolted on go straight at the sink, which must re-sanitize: this is the
   // last line of defence if a producer ever forwards an unfiltered event.
   const hostile: unknown[] = [
-    { kind: "setup", buildId: "b", version: "v", optionErrors: [], unknownModels: [], rules: { low: 1, medium: 2, high: 3 }, ...unlisted },
-    { kind: "permission", sessionID: "s", agent: "a", action: "shell", ruleClass: "shell", effect: "ask", program: "SECRET-FIRSTWORD/x", tier: "low", ...unlisted },
     { kind: "failure", sessionID: "s", phase: "step", errorClass: "ProviderError", status: 500, attempt: 1, ...unlisted },
     // Kinds that no longer exist are dropped whole, whatever they carry.
     { kind: "dispatch", parentID: "SECRET-PROMPT-TEXT", childID: "c", tier: "low", ...unlisted },
@@ -561,15 +432,15 @@ test("markers in every field of every record kind, and unlisted fields, never re
   ]
 
   const port = memoryPort()
-  const sink = createRingSink(port, { now: () => 1000 }, true, 50)
+  const sink = createRingSink(port, { now: () => 1000 }, 50)
   for (const record of records) sink.write(record)
   for (const record of hostile) sink.write(record as NewTelemetryRecord)
 
   const read = await sink.read()
-  assert.equal(read.length, records.length + 3, "the three removed/unknown kinds are not stored")
-  assert.deepEqual(
-    read.map((record) => record.kind).filter((kind) => kind !== "setup" && kind !== "permission" && kind !== "failure"),
-    [],
+  assert.equal(read.length, records.length + 1, "the removed/unknown kinds are not stored")
+  assert.ok(
+    read.every((record) => record.kind === "failure"),
+    "only failure records are stored",
   )
 
   const rendered = renderDebug(read)

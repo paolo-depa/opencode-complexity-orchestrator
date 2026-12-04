@@ -8,7 +8,6 @@ import {
   sessionReport,
   sumTokens,
   tierStats,
-  unionBusy,
   zeroTokens,
 } from "../../../src/metrics/aggregate.ts"
 import type {
@@ -94,7 +93,6 @@ test("empty inputs produce neutral stats", () => {
     tokens: zeroTokens,
     cost: { usd: 0, state: "exact" },
   })
-  assert.equal(unionBusy([]), 0)
 })
 
 // ---- tiers and outcomes --------------------------------------------------------------------------------------
@@ -137,33 +135,20 @@ test("running is counted in n and running, but contributes no busy time", () => 
 
 // ---- busy time -----------------------------------------------------------------------------------------------
 
-test("busy time is the sum of durations; disjoint intervals match their union", () => {
+test("busy time is the sum of disjoint durations", () => {
   const ds = [
     dispatch({ start: 0, end: 100 }),
     dispatch({ start: 200, end: 300 }),
   ]
   assert.equal(tierStats(ds).busyMs, 200)
-  assert.equal(unionBusy(ds), 200)
 })
 
-test("overlapping intervals: sum exceeds the union", () => {
+test("busy time sums overlapping durations", () => {
   const ds = [
     dispatch({ start: 0, end: 100 }),
     dispatch({ start: 50, end: 150 }),
   ]
   assert.equal(tierStats(ds).busyMs, 200)
-  assert.equal(unionBusy(ds), 150)
-})
-
-test("union merges nested and touching intervals and ignores inverted ones", () => {
-  const ds = [
-    dispatch({ start: 0, end: 100 }),
-    dispatch({ start: 20, end: 40 }),
-    dispatch({ start: 100, end: 150 }),
-    dispatch({ start: 500, end: 400 }),
-    dispatch({ start: 600, end: 700 }),
-  ]
-  assert.equal(unionBusy(ds), 250)
 })
 
 // ---- tokens --------------------------------------------------------------------------------------------------
@@ -457,7 +442,6 @@ test("no input is mutated (all inputs deeply frozen)", () => {
   const orch = orchestratorUsage(steps)
 
   assert.doesNotThrow(() => tierStats(ds))
-  assert.doesNotThrow(() => unionBusy(ds))
   assert.doesNotThrow(() => orchestratorUsage(steps))
   assert.doesNotThrow(() => orchStats(orch))
 

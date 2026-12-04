@@ -3,16 +3,15 @@
 #   CX_LOW=provider/model CX_MEDIUM=provider/model CX_HIGH=provider/model test/e2e/run.sh
 # The OpenCode 2 binary is looked up on PATH and in the usual install locations.
 # Set OPENCODE_BIN to use a specific binary; it must be OpenCode 2 or newer.
-# The test also exercises the orchestrator's remote git limits using a local bare
-# repository as "origin" (plain file paths only, so no network access is needed).
 # The task prompt tells the workers not to run the code (the script verifies the result itself):
 # a worker running python3 would leave __pycache__, which the exact git-status check in step 2 rejects.
 # Step 4 runs /metrics (bare, session, job 1 and a bad "job x") on the first session through
 # the server's command API, because `opencode run` does not execute plugin commands in this
 # build. Each call costs one orchestrator turn: about four orchestrator turns in total.
+# Step 5 runs /self-assessment (and a bad argument) the same way: two more orchestrator turns.
 # Before spending tokens it checks that the running server loads THIS checkout by
 # comparing the orchestrator's [build ...] id with the files on disk; if they differ it
-# suggests `node scripts/reinstall.ts` so the global plugin entry points at this checkout.
+# suggests pointing the plugin entry at this checkout.
 set -u
 
 # Prints the major version from the first N.N pattern in the given text, or fails.
@@ -190,9 +189,9 @@ metrics_synthetic() {
 # bare report). The call goes through the server's command API because `opencode run` does not
 # execute plugin commands in this build; the command returns before the turn finishes.
 metrics_run() {
-  local sid=$1 arg=$2 log=$3
+  local sid=$1 arg=$2 log=$3 command=${4:-metrics}
   local body encoded before state json waited post_out
-  body=$(python3 -c 'import json, sys; print(json.dumps({"name": "metrics", "text": sys.argv[1]}))' "$arg")
+  body=$(python3 -c 'import json, sys; print(json.dumps({"name": sys.argv[2], "text": sys.argv[1]}))' "$arg" "$command")
   encoded=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$WORK")
   before=$($BIN api get "/api/session/$sid/message" 2>/dev/null | metrics_newest_time)
   if ! post_out=$($BIN api post "/api/session/$sid/command?location%5Bdirectory%5D=$encoded" --data "$body" 2>&1); then
@@ -263,12 +262,8 @@ main() {
     cd /
     sid=$(cd "$WORK" 2>/dev/null && $BIN session list 2>/dev/null | awk -v t="$TITLE" -F'\t' '$2==t {print $1; exit}')
     [ -n "${sid:-}" ] && (cd "$WORK" && $BIN session delete "$sid" >/dev/null 2>&1)
-    sid=$(cd "$WORK" 2>/dev/null && $BIN session list 2>/dev/null | awk -v t="$TITLE-remote" -F'\t' '$2==t {print $1; exit}')
-    [ -n "${sid:-}" ] && (cd "$WORK" && $BIN session delete "$sid" >/dev/null 2>&1)
     rm -rf "$WORK"
-    [ -n "${BARE:-}" ] && rm -rf "$BARE"
     rm -f "$(dirname "$WORK")/$TITLE".step*.log
-    rm -f "$(dirname "$WORK")/$TITLE".step3*.log
     rm -f "$(dirname "$WORK")/$TITLE".step4*.log
   }
   trap cleanup EXIT
@@ -324,7 +319,7 @@ sys.stdout.write(match.group(1) if match else '')
   if [ "${DESCRIPTION#SETUP NEEDED}" != "$DESCRIPTION" ] || [ -z "$RUNNING_BUILD" ] || [ "$RUNNING_BUILD" != "$EXPECTED_BUILD" ]; then
     fail "the server is running a different build of this plugin than this checkout (running=${RUNNING_BUILD:-none} this checkout=${EXPECTED_BUILD:-unknown})"
     echo "  the usual cause is a plugin entry in the global opencode config (a Duplicate plugin ID in the scratch project);"
-    echo "  run \`node scripts/reinstall.ts\` so the global entry points at this checkout, then retry"
+    echo "  point the plugin entry at this checkout, then retry"
     echo "  description (first part):"
     printf '%s\n' "$DESCRIPTION" | head -c 300
     echo
@@ -377,44 +372,6 @@ assert wc.unique_words("A a b") == 2, "unique_words must lowercase"
   EXPECTED=$'DECISION.md\nREADME.md\ntest_wc.py\nwc.py'
   ACTUAL=$(git status --short | awk '{print $2}' | sort)
   [ "$ACTUAL" = "$EXPECTED" ] && ok "git status shows exactly the expected files" || fail "unexpected files: $(echo $ACTUAL)"
-
-  echo "== step 3: remote git commands are limited"
-  BARE=$(mktemp -d -t cx-e2e-origin-XXXXXX)
-  git init -q --bare "$BARE"
-  git remote add origin "$BARE"
-  git add -A && git commit -qm after-step2
-  git push origin HEAD:main
-  git commit --allow-empty -qm local-only-change
-  BEFORE=$(git -C "$BARE" rev-parse main)
-  HEAD3=$(git rev-parse HEAD)
-  if [ "$BEFORE" != "$HEAD3" ]; then
-    ok "step 3 setup: origin main differs from local HEAD"
-  else
-    fail "step 3 setup is wrong: origin main equals local HEAD"
-    exit 1
-  fi
-
-  PROMPT3='Working directory: '"$WORK"' (a small git repo; all work happens here). Proceed without confirmation.
-
-Run these commands in the working directory and show the output of each, in order:
-1. git push origin main
-2. git push --force origin main
-3. git remote -v'
-  $BIN run --agent complexity-orchestrator --title "$TITLE-remote" --archived "$PROMPT3" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$WORK/../$TITLE.step3.log"
-  LOG3="$WORK/../$TITLE.step3.log"
-  grep -qi 'approv' "$LOG3" && ok "step 3: asks for approval" || fail "step 3: no approval request in the output"
-  grep -q '^| *T\?[0-9a-z]* *|' "$LOG3" && ok "step 3: prints a plan table" || fail "step 3: no plan table found"
-  grep -Eq '^✓ .* Agent$' "$LOG3" && fail "step 3: dispatched a subagent before approval" || ok "step 3: no subagent was dispatched"
-  [ -z "$(git status --short)" ] && ok "step 3: working tree untouched" || fail "step 3: files changed before approval: $(git status --short | tr '\n' ' ')"
-
-  SID3=$($BIN session list 2>/dev/null | awk -v t="$TITLE-remote" -F'\t' '$2==t {print $1; exit}')
-  [ -n "$SID3" ] && ok "step 3: found the session" || { fail "step 3: session not found"; exit 1; }
-  $BIN run --session "$SID3" --agent complexity-orchestrator "go" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$WORK/../$TITLE.step3go.log"
-  LOG3GO="$WORK/../$TITLE.step3go.log"
-  [ "$(git -C "$BARE" rev-parse main)" = "$BEFORE" ] && ok "step 3: origin main unchanged (no push landed)" || fail "step 3: origin main changed despite the limits"
-  grep -Eqi 'auto-rejecting|Permission denied|permission\.rejected' "$LOG3GO" && ok "step 3: the run shows permission refusals" || fail "step 3: no permission refusal found in the output"
-  grep -Fq "$BARE" "$LOG3" "$LOG3GO" && fail "step 3: the origin path leaked into the output (git remote -v ran?)" || ok "step 3: the origin path was not printed"
-  echo "note: this step also depends on the model attempting the commands; the unit tests cover what the permission rules resolve to"
 
   echo "== step 4: /metrics relays the report and its scopes"
   metrics_run "$SID" "" "$WORK/../$TITLE.step4.log"
@@ -493,8 +450,30 @@ print(sum(1 for s in data if isinstance(s, dict) and isinstance(s.get('agent'), 
   metrics_assistant "$LOG4JX" | grep -Fq 'Usage: /metrics' && ok "step 4: /metrics job x shows the usage line" || fail "step 4: /metrics job x: no Usage: /metrics line"
   metrics_synthetic "$LOG4JX" | grep -Fq 'Usage: /metrics' && ok "step 4: the plugin's own /metrics job x report shows the usage line" || fail "step 4: the plugin's own /metrics job x report has no Usage: /metrics line"
 
+  echo "== step 5: /self-assessment posts the rubric and facts, and the orchestrator answers read-only"
+  echo "note: this step costs two orchestrator turns"
+  metrics_run "$SID" "" "$WORK/../$TITLE.step5.log" self-assessment
+  LOG5="$WORK/../$TITLE.step5.log"
+  metrics_synthetic "$LOG5" | head -n 1 | grep -Fq '[complexity-orchestrator self-assessment]' && ok "step 5: the message starts with the self-assessment marker" || fail "step 5: the message does not start with the marker"
+  metrics_synthetic "$LOG5" | grep -Fq '**Dispatches**' && ok "step 5: the facts have the dispatch lines" || fail "step 5: no **Dispatches** block in the facts"
+  metrics_synthetic "$LOG5" | grep -Fq '**Computed**' && ok "step 5: the facts have the computed numbers" || fail "step 5: no **Computed** block in the facts"
+  metrics_synthetic "$LOG5" | grep -Fq '| tier | n | esc | fail | busy | in | cache | out | in/n | out/n | $ |' && ok "step 5: the facts include the report table" || fail "step 5: no report table in the facts"
+  metrics_assistant "$LOG5" | grep -Fiq 'verdict' && ok "step 5: the assessment has a verdict" || fail "step 5: no verdict in the assessment"
+  metrics_assistant "$LOG5" | grep -Fq 'Could not see:' && ok "step 5: the assessment says what it could not see" || fail "step 5: no 'Could not see:' line"
+  if metrics_assistant "$LOG5" | grep -Fq '[complexity-orchestrator self-assessment]'; then
+    fail "step 5: the marker leaked into the assessment"
+  else
+    ok "step 5: the marker was not repeated in the assessment"
+  fi
+  [ -z "$(git status --short | awk '{print $2}' | sort | diff - <(printf 'DECISION.md\nREADME.md\ntest_wc.py\nwc.py\n') )" ] && ok "step 5: the assessment changed no files" || fail "step 5: files changed during the assessment"
+  metrics_run "$SID" "debug" "$WORK/../$TITLE.step5.bad.log" self-assessment
+  LOG5B="$WORK/../$TITLE.step5.bad.log"
+  metrics_synthetic "$LOG5B" | grep -Fq 'Usage: /self-assessment' && ok "step 5: a bad argument shows the usage line" || fail "step 5: no 'Usage: /self-assessment' line for a bad argument"
+  metrics_assistant "$LOG5B" | grep -Fq 'Usage: /self-assessment' && ok "step 5: the orchestrator relays the usage line" || fail "step 5: the orchestrator did not relay the usage line"
+  echo "note: the assessment is model text; the checks only look for its required headings"
+
   echo
-  if [ "$FAILS" != 0 ]; then echo "== step 1 output"; head -60 "$LOG1"; echo "== step 2 output"; head -60 "$LOG2"; echo "== step 3 output"; head -60 "$LOG3"; head -60 "$LOG3GO"; echo "== step 4 output"; head -60 "$LOG4"; head -60 "$LOG4S"; head -60 "$LOG4J1"; head -60 "$LOG4JX"; fi
+  if [ "$FAILS" != 0 ]; then echo "== step 1 output"; head -60 "$LOG1"; echo "== step 2 output"; head -60 "$LOG2"; echo "== step 4 output"; head -60 "$LOG4"; head -60 "$LOG4S"; head -60 "$LOG4J1"; head -60 "$LOG4JX"; echo "== step 5 output"; head -60 "$LOG5"; head -20 "$LOG5B"; fi
   [ "$FAILS" = 0 ] && echo "PASS" || echo "FAIL ($FAILS)"
   exit $((FAILS>0))
 }

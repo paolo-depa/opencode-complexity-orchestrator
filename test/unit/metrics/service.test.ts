@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createJobs } from "../../../src/metrics/jobs.ts"
 import type { Jobs } from "../../../src/metrics/jobs.ts"
-import { createMetrics, parseScope } from "../../../src/metrics/service.ts"
+import { createMetrics, parseAssessScope, parseScope } from "../../../src/metrics/service.ts"
 import type {
   ChildInfo,
   ChildRef,
@@ -434,4 +434,129 @@ test("no more than four children are classified at the same time", async () => {
   assert.ok(maxActive <= 4, `max concurrency was ${maxActive}`)
   assert.ok(maxActive >= 2, `max concurrency was ${maxActive}`)
   assert.ok(text.includes("| **total** | 10 |"), text)
+})
+
+// ---- parseAssessScope ---------------------------------------------------------------------------------------
+
+const ASSESS_USAGE = "Usage: /self-assessment | /self-assessment job <n> | /self-assessment session [id]"
+
+test("parseAssessScope accepts every documented form, tolerating case and spaces", () => {
+  const cases: ReadonlyArray<readonly [string, ScopeParse]> = [
+    ["", { ok: true, scope: { kind: "latest" } }],
+    ["   ", { ok: true, scope: { kind: "latest" } }],
+    ["/self-assessment", { ok: true, scope: { kind: "latest" } }],
+    ["/self-assessment   ", { ok: true, scope: { kind: "latest" } }],
+    ["job 3", { ok: true, scope: { kind: "job", job: 3 } }],
+    ["/self-assessment job 3", { ok: true, scope: { kind: "job", job: 3 } }],
+    ["JOB 4", { ok: true, scope: { kind: "job", job: 4 } }],
+    ["  /Self-Assessment   job   5  ", { ok: true, scope: { kind: "job", job: 5 } }],
+    ["session", { ok: true, scope: { kind: "session" } }],
+    ["SESSION", { ok: true, scope: { kind: "session" } }],
+    ["session ses_abc", { ok: true, scope: { kind: "session", sessionID: "ses_abc" } }],
+    ["/self-assessment session ses_abc", { ok: true, scope: { kind: "session", sessionID: "ses_abc" } }],
+  ]
+  for (const [input, expected] of cases) {
+    assert.deepEqual(parseAssessScope(input), expected, `input: ${JSON.stringify(input)}`)
+  }
+})
+
+test("parseAssessScope rejects debug and malformed input with the exact usage message", () => {
+  const bad = [
+    "debug",
+    "debug 5",
+    "/self-assessment debug",
+    "/metrics",
+    "/metrics job 3",
+    "job 0",
+    "job -1",
+    "job x",
+    "job 1 2",
+    "job",
+    "session a b",
+    "bogus",
+    "/self-assessment bogus",
+    "/self-assessmentfoo",
+  ]
+  for (const input of bad) {
+    assert.deepEqual(parseAssessScope(input), { ok: false, message: ASSESS_USAGE }, `input: ${JSON.stringify(input)}`)
+  }
+})
+
+// ---- assess -------------------------------------------------------------------------------------------------
+
+/** A source with a done low dispatch and an escalated medium→high dispatch. */
+function assessSource(): SessionSource {
+  return makeSource({
+    childMap: new Map<string, ChildInfo | undefined>([
+      [
+        "c1",
+        childInfo("c1", { agent: "complexity-low", outcome: "succeeded", busy: 110, idle: 140, created: 105, tokens: tokens({ input: 10, output: 5 }) }),
+      ],
+      [
+        "c2",
+        childInfo("c2", { agent: "complexity-medium", outcome: "succeeded", busy: 120, idle: 150, created: 106, tokens: tokens({ input: 20, output: 8 }) }),
+      ],
+    ]),
+    texts: new Map<string, string | undefined>([
+      ["c1", "DONE: ok"],
+      ["c2", "ESCALATE: high - too hard"],
+    ]),
+  })
+}
+
+test("assess latest renders the facts text with the per-dispatch lines", async () => {
+  const f = fixture()
+  await closedJob(f, SESSION, 100, 200, ["c1", "c2"])
+  const text = await metrics(f, assessSource()).assess({ kind: "latest" }, SESSION)
+  assert.ok(text.includes("**Dispatches**"), text)
+  assert.ok(text.includes("**Computed**"), text)
+  assert.ok(text.includes("- c1 · low · done · 0m00s · in 10 / out 5"), text)
+  assert.ok(text.includes("- c2 · medium · escalated→high · 0m00s · in 20 / out 8"), text)
+})
+
+test("assess job <n> renders only that job", async () => {
+  const f = fixture()
+  await closedJob(f, SESSION, 100, 200, ["c1"], "first")
+  await closedJob(f, SESSION, 300, 400, ["c2"], "second")
+  const text = await metrics(f, assessSource()).assess({ kind: "job", job: 1 }, SESSION)
+  assert.ok(text.includes("**job 1**"), text)
+  assert.ok(text.includes("- c1 · low · done"), text)
+  assert.ok(!text.includes("in 20 / out 8"), text)
+})
+
+test("assess job <n> with no such job renders the not-found text", async () => {
+  const f = fixture()
+  await closedJob(f, SESSION, 100, 200)
+  const text = await metrics(f, makeSource()).assess({ kind: "job", job: 9 }, SESSION)
+  assert.equal(text, "Job 9 was not found in this session.")
+})
+
+test("assess session renders a session facts text with the per-dispatch lines", async () => {
+  const f = fixture(500)
+  await closedJob(f, SESSION, 100, 200, ["c1"])
+  await closedJob(f, SESSION, 300, 400, ["c2"])
+  const text = await metrics(f, assessSource()).assess({ kind: "session" }, SESSION)
+  assert.ok(text.includes("**Dispatches**"), text)
+  assert.ok(text.includes("**Computed**"), text)
+  assert.ok(text.includes("- #1"), text)
+  assert.ok(text.includes("- c1 · low · done · 0m00s · in 10 / out 5"), text)
+  assert.ok(text.includes("- c2 · medium · escalated→high · 0m00s · in 20 / out 8"), text)
+})
+
+test("assess on an open job includes the open-job note", async () => {
+  const f = fixture()
+  f.clock.set(100)
+  await f.jobs.start(SESSION)
+  await f.jobs.attach(SESSION, "c1")
+  f.clock.set(500)
+
+  const source = makeSource({
+    childMap: new Map<string, ChildInfo | undefined>([
+      ["c1", childInfo("c1", { agent: "complexity-low", outcome: "succeeded", busy: 110, idle: 140, created: 105 })],
+    ]),
+    allSteps: [orchestratorStep(200)],
+  })
+
+  const text = await metrics(f, source).assess({ kind: "latest" }, SESSION)
+  assert.ok(text.includes("Job still open: tasks may be pending."), text)
 })

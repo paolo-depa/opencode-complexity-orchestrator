@@ -1,19 +1,8 @@
 // Pure classification of a child session into a Dispatch: agent -> tier, final reply -> escalation,
 // error -> failure class, times -> run interval. No I/O, no environment, no side effects.
-import type { ChildError, ChildInfo, Dispatch, DispatchOutcome, FailureClass, Tier } from "./types.ts"
-
-function isTier(value: string | undefined): value is Tier {
-  return value === "low" || value === "medium" || value === "high"
-}
-
-/** Maps a worker agent name (`complexity-<tier>` or the legacy `tier-<tier>`) to its tier. */
-export function tierOfAgent(agent?: string): Tier | undefined {
-  if (agent === undefined) return undefined
-  const match = /^(?:complexity|tier)-(.+)$/.exec(agent)
-  if (match === null) return undefined
-  const name = match[1]
-  return isTier(name) ? name : undefined
-}
+import { COMPLEXITIES, tierOfAgent } from "../tiers.ts"
+import { failureClass } from "../failure.ts"
+import type { ChildInfo, Dispatch, DispatchOutcome, FailureClass, Tier } from "./types.ts"
 
 /**
  * Reads an escalation or blocked reply. The parent-side copy of a child's reply can carry a leading
@@ -26,7 +15,10 @@ export function parseEscalation(text: string | undefined): { kind: "escalated" |
   if (body.startsWith("ESCALATE:")) {
     const rest = body.slice("ESCALATE:".length).trimStart()
     const word = rest.split(/\s+/)[0]?.toLowerCase()
-    return isTier(word) ? { kind: "escalated", to: word } : { kind: "escalated" }
+    if (word !== undefined && (COMPLEXITIES as readonly string[]).includes(word)) {
+      return { kind: "escalated", to: word as Tier }
+    }
+    return { kind: "escalated" }
   }
   if (body.startsWith("BLOCKED:")) return { kind: "blocked" }
   return undefined
@@ -36,19 +28,6 @@ function stripWrapper(text: string): string {
   if (!text.startsWith("<background-result")) return text
   const newline = text.indexOf("\n")
   return newline === -1 ? "" : text.slice(newline + 1)
-}
-
-/** Classifies why a dispatch failed. The checks run in a fixed order; the first match wins. */
-export function failureClass(error?: ChildError): FailureClass {
-  if (error === undefined) return "other"
-  const type = error.type.toLowerCase()
-  if (type.includes("quota") || type.includes("exhausted")) return "quota"
-  if (error.status === 429) return "rate-limit"
-  if (type.includes("interrupt") || type.includes("abort")) return "interrupted"
-  if ((error.status !== undefined && error.status >= 400 && error.status <= 599) || type.includes("provider") || type.includes("api")) {
-    return "provider"
-  }
-  return "other"
 }
 
 /** Turns the raw facts about a child session plus its final reply into a Dispatch. */

@@ -9,7 +9,7 @@
 
 import type { Plugin } from "@opencode/plugin"
 import type { Jobs } from "./jobs.ts"
-import { tierOfAgent } from "./classify.ts"
+import { tierOfAgent } from "../tiers.ts"
 
 /** Everything `watchEvents` needs from its host. */
 export interface WatchDeps {

@@ -1,12 +1,11 @@
-// Producers for the opt-in debug log. Every function here only BUILDS an allowlisted record; the sink does the
-// writing (and re-sanitizes). These builders must never carry prompts, file contents, credentials, command text
-// or permission resources: only ids, enums, counts and error KEYS/classes. Keeping the allowlist here means a
-// future event shape cannot accidentally leak through.
+// Producers for the opt-in debug log, which holds FAILURE records only. Every function here only BUILDS an
+// allowlisted record; the sink does the writing (and re-sanitizes). These builders must never carry prompts,
+// file contents, credentials, command text or permission resources: only ids, enums, counts and error
+// KEYS/classes. Keeping the allowlist here means a future event shape cannot accidentally leak through.
 
 import type { Plugin } from "@opencode/plugin"
 import type { NewTelemetryRecord, RecordSink } from "./types.ts"
 
-const MAX_OPTION_ERRORS = 20
 const ERROR_CLASS_LIMIT = 60
 
 // ---- Small helpers ------------------------------------------------------------------------------------------
@@ -24,94 +23,7 @@ function finite(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
-/**
- * Reduces a raw `parseOptions` error message to the option KEY it refers to.
- *
- * The option path is the leading run of non-space, non-colon characters, e.g. `models.low` from
- * `models.low: "secret/model" is not ...` or `orchestratorRemote.write` from `orchestratorRemote.write must be ...`.
- * The text after the key (which may embed a value or a model id) is deliberately dropped.
- *
- * `unknown option "x" ...` has no option key; its leading phrase `unknown option` is kept so the value in quotes
- * never leaks.
- */
-function optionKeyOf(message: string): string | undefined {
-  const trimmed = message.trim()
-  if (trimmed === "") return undefined
-  if (trimmed.startsWith("unknown option")) return "unknown option"
-  const match = /^[^\s:]+/.exec(trimmed)
-  return match?.[0]
-}
-
 // ---- Record builders ----------------------------------------------------------------------------------------
-
-export interface SetupInfo {
-  readonly buildId: string
-  readonly version: string
-  /** Raw `parseOptions` error messages; only their option keys are kept. */
-  readonly optionErrors: readonly string[]
-  readonly unknownModels: readonly string[]
-  readonly rules: { readonly low: number; readonly medium: number; readonly high: number }
-}
-
-/** Builds a `setup` record, converting each option error to its key only (never its value). */
-export function collectSetup(info: SetupInfo): NewTelemetryRecord {
-  const optionErrors: string[] = []
-  for (const message of info.optionErrors) {
-    if (optionErrors.length >= MAX_OPTION_ERRORS) break
-    const key = optionKeyOf(message)
-    if (key !== undefined) optionErrors.push(key)
-  }
-  return {
-    kind: "setup",
-    buildId: info.buildId,
-    version: info.version,
-    optionErrors,
-    unknownModels: [...info.unknownModels],
-    rules: { low: info.rules.low, medium: info.rules.medium, high: info.rules.high },
-  }
-}
-
-/** Coarse rule class derived from the permission ACTION only; never the resources or command text. */
-function builtinRuleClass(action: string): string {
-  switch (action) {
-    case "shell":
-      return "shell"
-    case "read":
-      return "read"
-    case "edit":
-      return "edit"
-    case "webfetch":
-    case "websearch":
-      return "web"
-    case "subagent":
-      return "subagent"
-    case "complexity_job":
-      return "job-tool"
-    default:
-      return "other"
-  }
-}
-
-export interface PermissionAskedInput {
-  readonly sessionID: string
-  readonly agent?: string
-  readonly action: string
-  readonly effect: "allow" | "deny" | "ask"
-}
-
-/**
- * Builds a `permission` record. The action class is recorded, never the resources or command text.
- */
-export function fromPermissionAsked(ev: PermissionAskedInput): NewTelemetryRecord {
-  return {
-    kind: "permission",
-    sessionID: ev.sessionID,
-    ...(ev.agent !== undefined ? { agent: ev.agent } : {}),
-    action: ev.action,
-    ruleClass: builtinRuleClass(ev.action),
-    effect: ev.effect,
-  }
-}
 
 export interface FailureInput {
   readonly sessionID: string
@@ -140,7 +52,6 @@ export function fromFailure(ev: FailureInput): NewTelemetryRecord {
 // ---- Event watcher ------------------------------------------------------------------------------------------
 
 const WATCHED_TYPES = [
-  "permission.asked",
   "session.step.failed",
   "session.retry.scheduled",
   "session.execution.failed",
@@ -160,10 +71,8 @@ function errorOf(value: unknown): { readonly type?: unknown; readonly status?: u
 }
 
 /**
- * Turns one event into a record, or undefined when the shape is not usable. Tolerant on purpose: unknown
- * `data` shapes are skipped rather than throwing.
- *
- * `permission.asked` does not carry the effect, so it is recorded as "ask" by definition (this event IS the ask).
+ * Turns one failure event into a record, or undefined when the shape is not usable. Tolerant on purpose:
+ * unknown `data` shapes are skipped rather than throwing.
  */
 function recordFor(type: WatchedType, data: unknown): NewTelemetryRecord | undefined {
   const record = asRecord(data)
@@ -172,17 +81,6 @@ function recordFor(type: WatchedType, data: unknown): NewTelemetryRecord | undef
   if (typeof sessionID !== "string") return undefined
 
   switch (type) {
-    case "permission.asked": {
-      const action = record.action
-      if (typeof action !== "string") return undefined
-      const agent = typeof record.agent === "string" ? record.agent : undefined
-      return fromPermissionAsked({
-        sessionID,
-        ...(agent !== undefined ? { agent } : {}),
-        action,
-        effect: "ask",
-      })
-    }
     case "session.step.failed":
       return fromFailure({ sessionID, phase: "step", error: errorOf(record.error) })
     case "session.retry.scheduled":
@@ -228,10 +126,10 @@ const INITIAL_MS = 500
 const MAX_MS = 30_000
 
 /**
- * Subscribes to the telemetry-relevant events and writes one record per usable event. Mirrors `watchEvents`:
- * a stream that ends or throws triggers an exponential backoff (500 ms doubling to 30 s, reset after a
- * subscription that delivered events) and a resubscribe; aborting stops the loop and leaves no timer armed.
- * Handler failures (including a throwing `sink.write`) are swallowed so the next event is still handled.
+ * Subscribes to the telemetry-relevant failure events and writes one record per usable event. Mirrors
+ * `watchEvents`: a stream that ends or throws triggers an exponential backoff (500 ms doubling to 30 s, reset
+ * after a subscription that delivered events) and a resubscribe; aborting stops the loop and leaves no timer
+ * armed. Handler failures (including a throwing `sink.write`) are swallowed so the next event is still handled.
  */
 export async function watchTelemetry(
   event: Plugin.Context["event"],

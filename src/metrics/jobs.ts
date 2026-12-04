@@ -23,7 +23,6 @@ import type {
 export interface Jobs {
   start(sessionID: string, label?: string): Promise<JobMarker>
   end(sessionID: string): Promise<JobMarker | undefined>
-  ensureOpen(sessionID: string): Promise<JobMarker>
   attach(sessionID: string, childID: string): Promise<JobMarker>
   list(sessionID: string): Promise<readonly JobMarker[]>
   get(sessionID: string, job: number): Promise<JobMarker | undefined>
@@ -268,7 +267,6 @@ export function createJobs(port: StoragePort, clock: Clock): Jobs {
   return {
     start: (sessionID, label) => enqueue(sessionID, () => startUnlocked(port, clock, sessionID, label)),
     end: (sessionID) => enqueue(sessionID, () => endUnlocked(port, clock, sessionID)),
-    ensureOpen: (sessionID) => enqueue(sessionID, async () => (await openOrCreate(port, clock, sessionID)).marker),
     attach: (sessionID, childID) => enqueue(sessionID, () => attachUnlocked(port, clock, sessionID, childID)),
     list: (sessionID) => enqueue(sessionID, () => listUnlocked(port, sessionID)),
     get: (sessionID, job) => enqueue(sessionID, () => getUnlocked(port, sessionID, job)),

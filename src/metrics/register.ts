@@ -9,13 +9,14 @@
 import type { Plugin } from "@opencode/plugin"
 import { createJobs, type Jobs } from "./jobs.ts"
 import { createSource } from "./source.ts"
-import { createMetrics, parseScope } from "./service.ts"
+import { createMetrics, parseAssessScope, parseScope } from "./service.ts"
 import { watchEvents } from "./events.ts"
-import type { Clock, StorageEntry, StoragePort, StoredValue } from "./types.ts"
+import type { Clock } from "./types.ts"
+import { portFromStorage } from "../storagePort.ts"
 import type { RecordSink } from "../telemetry/types.ts"
 import { renderDebug } from "../telemetry/render.ts"
 import { JOB_TOOL } from "../permissions.ts"
-import { METRICS_MARKER } from "../prompts.ts"
+import { ASSESS_MARKER, assessmentRubric, METRICS_MARKER, metricsRelay } from "../prompts.ts"
 
 type Context = Pick<Plugin.Context, "tool" | "command" | "session" | "model" | "storage" | "event">
 
@@ -39,47 +40,6 @@ function clampDebugLimit(limit: number): number {
 
 export interface MetricsRegistration {
   dispose(): Promise<void>
-}
-
-// ---- Storage adapter ----------------------------------------------------------------------------------------
-
-/**
- * Converts a JSON value from the host storage (readonly arrays/objects) to the mutable `StoredValue` shape
- * the job store consumes. The values are plain JSON, so a structural copy is exact.
- */
-function toStored(value: unknown): StoredValue {
-  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value
-  if (Array.isArray(value)) return value.map((item) => toStored(item))
-  if (typeof value === "object") {
-    const record: { [key: string]: StoredValue } = {}
-    for (const [key, item] of Object.entries(value)) record[key] = toStored(item)
-    return record
-  }
-  // Storage only ever holds JSON; anything else is treated as "nothing".
-  return null
-}
-
-function createStoragePort(storage: Plugin.Context["storage"]): StoragePort {
-  return {
-    async get(key: string): Promise<StoredValue | undefined> {
-      const value = await storage.get(key)
-      return value === undefined ? undefined : toStored(value)
-    },
-    async set(key: string, value: StoredValue): Promise<void> {
-      await storage.set(key, value)
-    },
-    async remove(key: string): Promise<void> {
-      await storage.remove(key)
-    },
-    async scan(options: { readonly prefix: string; readonly after?: string; readonly limit?: number }): Promise<{
-      readonly entries: readonly StorageEntry[]
-      readonly next?: string
-    }> {
-      const page = await storage.scan(options)
-      const entries: StorageEntry[] = page.entries.map((entry) => ({ key: entry.key, value: toStored(entry.value) }))
-      return page.next === undefined ? { entries } : { entries, next: page.next }
-    },
-  }
 }
 
 // ---- Input reading ------------------------------------------------------------------------------------------
@@ -106,6 +66,11 @@ function errorLine(error: unknown): string {
   return `Metrics could not be computed: ${detail}`
 }
 
+/** A message the orchestrator must show verbatim: a report, a usage line or an error line. */
+function relayed(message: string): string {
+  return `${METRICS_MARKER}\n${metricsRelay()}\n\n${message}`
+}
+
 // ---- Registration -------------------------------------------------------------------------------------------
 
 /**
@@ -114,7 +79,7 @@ function errorLine(error: unknown): string {
  */
 export async function registerMetrics(ctx: Context, opts: RegisterOptions = {}): Promise<MetricsRegistration> {
   const clock: Clock = { now: () => Date.now() }
-  const jobs: Jobs = createJobs(createStoragePort(ctx.storage), clock)
+  const jobs: Jobs = createJobs(portFromStorage(ctx.storage), clock)
 
   // A caller-supplied reader wins; otherwise a telemetry sink (when present) becomes the debug reader.
   const telemetry = opts.telemetry
@@ -169,22 +134,59 @@ export async function registerMetrics(ctx: Context, opts: RegisterOptions = {}):
         const parsed = parseScope(prompt.text)
         let text: string
         if (!parsed.ok) {
-          text = parsed.message
+          text = relayed(parsed.message)
         } else {
           try {
             // A fresh source per report keeps the model catalog and prices reasonably current.
             const source = createSource(ctx)
             const metrics = createMetrics({ jobs, source, clock, ...(debug !== undefined ? { debug } : {}) })
-            text = await metrics.report(parsed.scope, sessionID)
+            text = relayed(await metrics.report(parsed.scope, sessionID))
           } catch (error) {
-            text = errorLine(error)
+            text = relayed(errorLine(error))
           }
         }
         try {
           await ctx.session.synthetic({
             sessionID,
-            text: `${METRICS_MARKER}\n${text}`,
+            text,
             description: "metrics",
+            resume: true,
+            delivery: delivery ?? "queue",
+          })
+        } catch {
+          // A failed delivery must not throw out of the command.
+        }
+      },
+    })
+  })
+
+  // ---- The /self-assessment command ---------------------------------------------------------------------------
+  const assessRegistration = await ctx.command.transform((editor) => {
+    editor.add({
+      name: "self-assessment",
+      description:
+        "Assess how a job was split and how the tiers performed: /self-assessment, /self-assessment job <n>, /self-assessment session [id]",
+      execute: async ({ sessionID, prompt, delivery }) => {
+        const parsed = parseAssessScope(prompt.text)
+        let text: string
+        if (!parsed.ok) {
+          text = relayed(parsed.message)
+        } else {
+          try {
+            // A fresh source per report keeps the model catalog and prices reasonably current.
+            const source = createSource(ctx)
+            const metrics = createMetrics({ jobs, source, clock, ...(debug !== undefined ? { debug } : {}) })
+            const facts = await metrics.assess(parsed.scope, sessionID)
+            text = `${ASSESS_MARKER}\n${assessmentRubric()}\n\n${facts}`
+          } catch (error) {
+            text = relayed(errorLine(error))
+          }
+        }
+        try {
+          await ctx.session.synthetic({
+            sessionID,
+            text,
+            description: "self-assessment",
             resume: true,
             delivery: delivery ?? "queue",
           })
@@ -212,7 +214,7 @@ export async function registerMetrics(ctx: Context, opts: RegisterOptions = {}):
     disposed = true
     controller.abort()
     opts.signal?.removeEventListener("abort", onAbort)
-    await Promise.allSettled([toolRegistration.dispose(), commandRegistration.dispose()])
+    await Promise.allSettled([toolRegistration.dispose(), commandRegistration.dispose(), assessRegistration.dispose()])
   }
 
   return { dispose }

@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { combinePrice, priceState } from "../../../src/metrics/price.ts"
+import { priceState } from "../../../src/metrics/price.ts"
 import type { ModelPriceTier } from "../../../src/metrics/price.ts"
 
 function tier(input: number, output: number, read = 0, write = 0, contextSize?: number): ModelPriceTier {
@@ -66,19 +66,4 @@ test("a negative field is priced when another field is positive", () => {
 
 test("a priced tier wins over an untrusted tier", () => {
   assert.equal(priceState([tier(Number.NaN, 0), priced]), "priced")
-})
-
-test("combinePrice: the full 3x3 table", () => {
-  const cases: [Parameters<typeof combinePrice>[0], Parameters<typeof combinePrice>[1], ReturnType<typeof combinePrice>][] = [
-    ["unknown", "unknown", "unknown"],
-    ["unknown", "free", "unknown"],
-    ["unknown", "priced", "unknown"],
-    ["free", "unknown", "unknown"],
-    ["free", "free", "free"],
-    ["free", "priced", "priced"],
-    ["priced", "unknown", "unknown"],
-    ["priced", "free", "priced"],
-    ["priced", "priced", "priced"],
-  ]
-  for (const [a, b, expected] of cases) assert.equal(combinePrice(a, b), expected, `${a} + ${b}`)
 })

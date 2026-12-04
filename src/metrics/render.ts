@@ -1,16 +1,11 @@
-// Pure Markdown rendering of job and session reports for a chat client. No I/O and no side effects; the only
-// runtime import is `printable`, so a stored label, session id or child id cannot carry a terminal control
-// sequence or bidi override into the report. Numbers are formatted for humans and every line is free of tabs
-// and trailing whitespace.
+// Pure Markdown rendering of job and session reports for a chat client. No I/O and no side effects. Numbers are
+// formatted for humans and every line is free of tabs and trailing whitespace.
 
-import type { Cost, FailureClass, FailureLine, JobLine, JobReport, MetricsScope, ReportRow, SessionReport, TierStats, Tokens } from "./types.ts"
-import { printable } from "../text.ts"
+import type { Cost, FailureLine, JobLine, JobReport, MetricsScope, ReportRow, SessionReport, TierStats, Tokens } from "./types.ts"
+import { FAILURE_CLASSES } from "./aggregate.ts"
 
 const TABLE_HEADER = "| tier | n | esc | fail | busy | in | cache | out | in/n | out/n | $ |"
 const TABLE_SEPARATOR = "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
-
-/** Fixed order of the failure classes in the `Failed:` note. */
-const FAILURE_CLASSES: readonly FailureClass[] = ["quota", "rate-limit", "provider", "interrupted", "other"]
 
 const LATEST_NOT_FOUND = "No jobs recorded for this session yet. Metrics appear once the orchestrator has started a job."
 const DEBUG_NOT_FOUND = "No debug records. Enable the telemetry option to collect them."
@@ -76,11 +71,13 @@ export function legend(truncated = false): string {
   return lines.join("\n")
 }
 
-function tokenIn(tokens: Tokens): number {
+/** Prompt tokens: input plus both cache fields. */
+export function tokenIn(tokens: Tokens): number {
   return tokens.input + tokens.cacheRead + tokens.cacheWrite
 }
 
-function tokenOut(tokens: Tokens): number {
+/** Completion tokens: output plus reasoning. */
+export function tokenOut(tokens: Tokens): number {
   return tokens.output + tokens.reasoning
 }
 
@@ -95,11 +92,10 @@ function costCell(cost: Cost, truncated: boolean): string {
 }
 
 function tierLine(name: string, stats: TierStats): string {
-  const safeName = printable(name)
-  if (stats.n === 0) return `| ${safeName} | - | - | - | - | - | - | - | - | - | - |`
+  if (stats.n === 0) return `| ${name} | - | - | - | - | - | - | - | - | - | - |`
   const inTokens = tokenIn(stats.tokens)
   const outTokens = tokenOut(stats.tokens)
-  return `| ${safeName} | ${stats.n} | ${stats.esc} | ${stats.fail} | ${fmtDuration(stats.busyMs)} | ${fmtCount(inTokens)} | ${cacheShare(stats.tokens, inTokens)} | ${fmtCount(outTokens)} | ${fmtAverage(inTokens / stats.n)} | ${fmtAverage(outTokens / stats.n)} | ${fmtCost(stats.cost)} |`
+  return `| ${name} | ${stats.n} | ${stats.esc} | ${stats.fail} | ${fmtDuration(stats.busyMs)} | ${fmtCount(inTokens)} | ${cacheShare(stats.tokens, inTokens)} | ${fmtCount(outTokens)} | ${fmtAverage(inTokens / stats.n)} | ${fmtAverage(outTokens / stats.n)} | ${fmtCost(stats.cost)} |`
 }
 
 function otherLine(stats: TierStats): string {
@@ -161,7 +157,7 @@ function runningCount(rows: readonly ReportRow[]): number {
 function jobHeader(r: JobReport): string {
   const total = totalRow(r.rows)
   const wall = fmtDuration(total === undefined ? 0 : total.stats.busyMs)
-  const label = r.label !== undefined && r.label.length > 0 ? ` "${printable(r.label)}"` : ""
+  const label = r.label !== undefined && r.label.length > 0 ? ` "${r.label}"` : ""
   return `**job ${r.job}**${label} · ${r.status} · wall ${wall}`
 }
 
@@ -174,13 +170,13 @@ function failureNote(line: FailureLine): string | undefined {
     if (count > 0) parts.push(`${fc} ${count}`)
   }
   if (total === 0) return undefined
-  return `Failed: ${printable(line.tier)} ${total} (${parts.join(", ")})`
+  return `Failed: ${line.tier} ${total} (${parts.join(", ")})`
 }
 
 function jobNotes(r: JobReport): string[] {
   const notes: string[] = []
   if (r.blocked.length > 0) {
-    notes.push(`Blocked: ${r.blocked.map((line) => `${printable(line.tier)} ${printable(line.childID)}`).join(", ")}`)
+    notes.push(`Blocked: ${r.blocked.map((line) => `${line.tier} ${line.childID}`).join(", ")}`)
   }
   for (const line of r.failures) {
     const note = failureNote(line)
@@ -195,7 +191,7 @@ function jobNotes(r: JobReport): string[] {
 }
 
 function jobBullet(line: JobLine): string {
-  const label = line.label !== undefined && line.label.length > 0 ? ` "${printable(line.label)}"` : ""
+  const label = line.label !== undefined && line.label.length > 0 ? ` "${line.label}"` : ""
   const total = line.total
   return `- **#${line.job}**${label} · ${line.status} · ${total.n} disp · ${total.esc} esc · ${total.fail} fail · ${fmtDuration(total.busyMs)} · ${fmtCost(total.cost)}`
 }
@@ -211,7 +207,7 @@ export function renderJob(r: JobReport): string {
 
 /** Renders one session report: header, summed table, open-dispatch note, job list, then the legend. */
 export function renderSession(r: SessionReport): string {
-  const sections = [`**session ${printable(r.sessionID)}** · ${r.jobs.length} job(s)`, tableLines(r.rows, r.orchTruncated, "busy")]
+  const sections = [`**session ${r.sessionID}** · ${r.jobs.length} job(s)`, tableLines(r.rows, r.orchTruncated, "busy")]
   const running = runningCount(r.rows)
   if (running > 0) sections.push(`${running} dispatch(es) still running: counted in n, not in busy.`)
   const jobs = r.jobs.length === 0 ? "Jobs:" : `Jobs:\n${r.jobs.map(jobBullet).join("\n")}`
@@ -228,7 +224,7 @@ export function renderNotFound(scope: MetricsScope): string {
     case "job":
       return `Job ${scope.job} was not found in this session.`
     case "session":
-      return scope.sessionID === undefined ? LATEST_NOT_FOUND : `No jobs recorded for session ${printable(scope.sessionID)}.`
+      return scope.sessionID === undefined ? LATEST_NOT_FOUND : `No jobs recorded for session ${scope.sessionID}.`
     case "debug":
       return DEBUG_NOT_FOUND
   }

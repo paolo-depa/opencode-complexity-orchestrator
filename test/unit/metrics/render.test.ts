@@ -400,26 +400,3 @@ test("renderNotFound covers every scope", () => {
   assert.equal(renderNotFound({ kind: "debug", job: 3 }), "No debug records. Enable the telemetry option to collect them.")
 })
 
-// ---- Controls and bidi formatting ------------------------------------------------------------------------
-
-test("control and bidi characters in labels, session ids and blocked child ids become '?'", () => {
-  const rendered = renderJob(job({ job: 1, label: "evil\u001b[2J\u0007\u202e" }))
-  assert.ok(rendered.startsWith('**job 1** "evil?[2J??" · closed'))
-  assert.ok(!rendered.includes("\u001b"))
-  assert.ok(!rendered.includes("\u0007"))
-  assert.ok(!rendered.includes("\u202e"))
-
-  const session = renderSession({
-    sessionID: "ses\u001b[2J\u202e",
-    rows: [row("total", stats())],
-    jobs: [],
-    orchTruncated: false,
-  })
-  assert.ok(session.startsWith("**session ses?[2J?**"))
-  assert.ok(!session.includes("\u001b"))
-  assert.ok(!session.includes("\u202e"))
-
-  const blocked = renderJob(job({ blocked: [{ tier: "low", childID: "child\u001b[2J" }] }))
-  assert.ok(blocked.includes("Blocked: low child?[2J"))
-  assert.ok(!blocked.includes("\u001b"))
-})

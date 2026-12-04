@@ -126,39 +126,12 @@ export function orchStats(u: OrchestratorUsage): TierStats {
   return { n: u.steps, esc: 0, fail: 0, blocked: 0, running: 0, busyMs: u.durationMs, tokens: u.tokens, cost }
 }
 
-/** Length of the union of the usable run intervals; overlaps count once. */
-export function unionBusy(ds: readonly Dispatch[]): number {
-  const intervals: { start: number; end: number }[] = []
-  for (const d of ds) {
-    if (d.start !== undefined && d.end !== undefined && d.end >= d.start) {
-      intervals.push({ start: d.start, end: d.end })
-    }
-  }
-  intervals.sort((a, b) => a.start - b.start)
-  let total = 0
-  let curStart: number | undefined
-  let curEnd: number | undefined
-  for (const iv of intervals) {
-    if (curStart === undefined || curEnd === undefined) {
-      curStart = iv.start
-      curEnd = iv.end
-    } else if (iv.start <= curEnd) {
-      if (iv.end > curEnd) curEnd = iv.end
-    } else {
-      total += curEnd - curStart
-      curStart = iv.start
-      curEnd = iv.end
-    }
-  }
-  if (curStart !== undefined && curEnd !== undefined) total += curEnd - curStart
-  return total
-}
-
 function dispatchesOf(ds: readonly Dispatch[], tier: Tier): readonly Dispatch[] {
   return ds.filter((d) => d.tier === tier)
 }
 
-const failureClasses: readonly FailureClass[] = ["quota", "rate-limit", "provider", "interrupted", "other"]
+/** Fixed order of the failure classes in a `FailureLine` and the `Failed:` note. */
+export const FAILURE_CLASSES: readonly FailureClass[] = ["quota", "rate-limit", "provider", "interrupted", "other"]
 
 /** Failure counts of one tier's failed dispatches; a failed dispatch without a class counts as "other". */
 function failureCounts(ds: readonly Dispatch[]): Record<FailureClass, number> {
@@ -176,7 +149,7 @@ function failureLines(ds: readonly Dispatch[]): FailureLine[] {
   for (const tier of ["low", "medium", "high"] as const) {
     const counts = failureCounts(dispatchesOf(ds, tier))
     let total = 0
-    for (const fc of failureClasses) total += counts[fc]
+    for (const fc of FAILURE_CLASSES) total += counts[fc]
     if (total > 0) lines.push({ tier, counts })
   }
   return lines

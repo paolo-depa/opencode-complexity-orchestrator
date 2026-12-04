@@ -6,11 +6,14 @@ import { registerMetrics, type RegisterOptions } from "../../../src/metrics/regi
 import type { StorageEntry, StoragePort, StoredValue } from "../../../src/metrics/types.ts"
 import type { RecordSink, TelemetryRecord } from "../../../src/telemetry/types.ts"
 import { JOB_TOOL } from "../../../src/permissions.ts"
-import { METRICS_MARKER } from "../../../src/prompts.ts"
+import { ASSESS_MARKER, assessmentRubric, METRICS_MARKER, metricsRelay } from "../../../src/prompts.ts"
 
 type Context = Pick<Plugin.Context, "tool" | "command" | "session" | "model" | "storage" | "event">
 
 const USAGE = "Usage: /metrics | /metrics job <n> | /metrics session [id] | /metrics debug [n]"
+
+const RELAY_PREFIX = `${METRICS_MARKER}\n${metricsRelay()}\n\n`
+const ASSESS_USAGE = "Usage: /self-assessment | /self-assessment job <n> | /self-assessment session [id]"
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -221,6 +224,12 @@ function addedCommand(domain: EditorDomain): Record<string, any> {
   return command as Record<string, any>
 }
 
+function addedAssessCommand(domain: EditorDomain): Record<string, any> {
+  const command = domain.added.find((definition) => (definition as { name?: unknown }).name === "self-assessment")
+  assert.ok(command !== undefined, "command self-assessment was not registered")
+  return command as Record<string, any>
+}
+
 // ---- Tool registration --------------------------------------------------------------------------------------
 
 test("the job tool is registered with the expected name, permission and JSON schema", async () => {
@@ -302,6 +311,69 @@ test("the metrics command is registered", async () => {
   }
 })
 
+test("the self-assessment command is registered", async () => {
+  const h = await setup()
+  try {
+    const command = addedAssessCommand(h.command)
+    assert.equal(command.name, "self-assessment")
+    assert.match(command.description, /\/self-assessment job <n>/)
+    assert.equal(typeof command.execute, "function")
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("self-assessment delivers the marker, rubric and facts for an accepted argument", async () => {
+  const h = await setup()
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_a")
+    const command = addedAssessCommand(h.command)
+    await command.execute({ sessionID: "ses_a", prompt: { text: "" }, delivery: "steer" })
+    assert.equal(h.session.recorded.length, 1)
+    const message = h.session.recorded[0]
+    assert.ok(message.text.startsWith(`${ASSESS_MARKER}\n`), message.text)
+    assert.ok(message.text.includes(assessmentRubric()), message.text)
+    assert.ok(message.text.includes("**Dispatches**"), message.text)
+    assert.equal(message.description, "self-assessment")
+    assert.equal(message.resume, true)
+    assert.equal(message.delivery, "steer")
+    assert.equal(message.sessionID, "ses_a")
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("a bad self-assessment argument delivers the usage message through the relay, without the assessment marker", async () => {
+  const h = await setup()
+  try {
+    const command = addedAssessCommand(h.command)
+    await command.execute({ sessionID: "ses_a", prompt: { text: "bogus" }, delivery: "queue" })
+    assert.equal(h.session.recorded.length, 1)
+    const text = h.session.recorded[0].text
+    assert.equal(text, `${RELAY_PREFIX}${ASSESS_USAGE}`)
+    assert.ok(!text.startsWith(ASSESS_MARKER), text)
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("a throwing synthetic delivery does not throw out of self-assessment", async () => {
+  const base = makeSession()
+  const throwing = {
+    ...base,
+    synthetic: async () => {
+      throw new Error("delivery failed")
+    },
+  } as unknown as FakeSession
+  const h = await setup({ session: throwing })
+  try {
+    const command = addedAssessCommand(h.command)
+    await assert.doesNotReject(() => command.execute({ sessionID: "ses_a", prompt: { text: "" }, delivery: "queue" }))
+  } finally {
+    await h.dispose()
+  }
+})
+
 test("the command delivers one marked message for every accepted argument", async () => {
   for (const text of ["", "/metrics job 1", "session"]) {
     const h = await setup()
@@ -313,7 +385,7 @@ test("the command delivers one marked message for every accepted argument", asyn
       await command.execute({ sessionID: "ses_a", prompt: { text }, delivery: "steer" })
       assert.equal(h.session.recorded.length, 1, `text: ${JSON.stringify(text)}`)
       const message = h.session.recorded[0]
-      assert.ok(message.text.startsWith(`${METRICS_MARKER}\n`), message.text)
+      assert.ok(message.text.startsWith(`${METRICS_MARKER}\n${metricsRelay()}\n\n`), message.text)
       assert.equal(message.description, "metrics")
       assert.equal(message.resume, true)
       assert.equal(message.delivery, "steer")
@@ -324,13 +396,13 @@ test("the command delivers one marked message for every accepted argument", asyn
   }
 })
 
-test("a bad argument delivers the usage message", async () => {
+test("a bad argument delivers the usage message through the relay", async () => {
   const h = await setup()
   try {
     const command = addedCommand(h.command)
     await command.execute({ sessionID: "ses_a", prompt: { text: "bogus" }, delivery: "queue" })
     assert.equal(h.session.recorded.length, 1)
-    assert.equal(h.session.recorded[0].text, `${METRICS_MARKER}\n${USAGE}`)
+    assert.equal(h.session.recorded[0].text, `${RELAY_PREFIX}${USAGE}`)
   } finally {
     await h.dispose()
   }
@@ -377,9 +449,11 @@ test("a report error becomes a single Metrics could not be computed line", async
     await command.execute({ sessionID: "ses_a", prompt: { text: "/metrics job 1" }, delivery: "queue" })
     assert.equal(h.session.recorded.length, 1)
     const text = h.session.recorded[0].text
-    assert.ok(text.startsWith(`${METRICS_MARKER}\nMetrics could not be computed: `), text)
-    assert.ok(text.includes("boom second line"), text)
-    assert.equal(text.split("\n").length, 2)
+    assert.ok(text.startsWith(RELAY_PREFIX), text)
+    const body = text.slice(RELAY_PREFIX.length)
+    assert.ok(body.startsWith("Metrics could not be computed: "), body)
+    assert.ok(body.includes("boom second line"), body)
+    assert.equal(body.split("\n").length, 1)
   } finally {
     await h.dispose()
   }
@@ -389,14 +463,13 @@ test("a report error becomes a single Metrics could not be computed line", async
 
 const DEBUG_EMPTY = "No debug records. Enable the telemetry option to collect them."
 
-const permissionRecord: TelemetryRecord = {
-  kind: "permission",
+const failureRecord: TelemetryRecord = {
+  kind: "failure",
   at: 0,
   seq: 0,
   sessionID: "s",
-  action: "shell",
-  ruleClass: "shell",
-  effect: "ask",
+  phase: "execution",
+  errorClass: "provider",
 }
 
 /** A fake sink over fixed records that records the limits it was asked for. */
@@ -416,16 +489,16 @@ function makeSink(records: readonly TelemetryRecord[], options: { readonly rejec
 }
 
 test("/metrics debug renders the records supplied by the telemetry sink", async () => {
-  const { sink, calls } = makeSink([permissionRecord])
+  const { sink, calls } = makeSink([failureRecord])
   const h = await setup({ register: { telemetry: { sink } } })
   try {
     const command = addedCommand(h.command)
     await command.execute({ sessionID: "ses_a", prompt: { text: "/metrics debug" }, delivery: "queue" })
     assert.equal(h.session.recorded.length, 1)
     const text = h.session.recorded[0].text
-    assert.ok(text.startsWith(`${METRICS_MARKER}\n`), text)
+    assert.ok(text.startsWith(`${METRICS_MARKER}\n${metricsRelay()}\n\n`), text)
     assert.ok(text.includes("**debug log** · 1 record(s)"), text)
-    assert.ok(text.includes("00:00:00 #0 permission sessionID=s action=shell ruleClass=shell effect=ask"), text)
+    assert.ok(text.includes("00:00:00 #0 failure sessionID=s phase=execution errorClass=provider"), text)
     assert.deepEqual(calls, [20])
   } finally {
     await h.dispose()
@@ -450,7 +523,7 @@ test("an empty telemetry sink yields the debug empty-state text", async () => {
   try {
     const command = addedCommand(h.command)
     await command.execute({ sessionID: "ses_a", prompt: { text: "/metrics debug" }, delivery: "queue" })
-    assert.equal(h.session.recorded[0].text, `${METRICS_MARKER}\n${DEBUG_EMPTY}`)
+    assert.equal(h.session.recorded[0].text, `${METRICS_MARKER}\n${metricsRelay()}\n\n${DEBUG_EMPTY}`)
   } finally {
     await h.dispose()
   }
@@ -461,19 +534,19 @@ test("without the telemetry option /metrics debug shows the empty-state text", a
   try {
     const command = addedCommand(h.command)
     await command.execute({ sessionID: "ses_a", prompt: { text: "/metrics debug" }, delivery: "queue" })
-    assert.equal(h.session.recorded[0].text, `${METRICS_MARKER}\n${DEBUG_EMPTY}`)
+    assert.equal(h.session.recorded[0].text, `${METRICS_MARKER}\n${metricsRelay()}\n\n${DEBUG_EMPTY}`)
   } finally {
     await h.dispose()
   }
 })
 
 test("opts.debug wins over the telemetry sink", async () => {
-  const { sink, calls } = makeSink([permissionRecord])
+  const { sink, calls } = makeSink([failureRecord])
   const h = await setup({ register: { debug: async () => "from debug", telemetry: { sink } } })
   try {
     const command = addedCommand(h.command)
     await command.execute({ sessionID: "ses_a", prompt: { text: "/metrics debug" }, delivery: "queue" })
-    assert.equal(h.session.recorded[0].text, `${METRICS_MARKER}\nfrom debug`)
+    assert.equal(h.session.recorded[0].text, `${METRICS_MARKER}\n${metricsRelay()}\n\nfrom debug`)
     assert.deepEqual(calls, [])
   } finally {
     await h.dispose()
@@ -490,9 +563,11 @@ test("a telemetry sink whose read rejects becomes the one-line error message", a
     )
     assert.equal(h.session.recorded.length, 1)
     const text = h.session.recorded[0].text
-    assert.ok(text.startsWith(`${METRICS_MARKER}\nMetrics could not be computed: `), text)
-    assert.ok(text.includes("sink read failed"), text)
-    assert.equal(text.split("\n").length, 2)
+    assert.ok(text.startsWith(RELAY_PREFIX), text)
+    const body = text.slice(RELAY_PREFIX.length)
+    assert.ok(body.startsWith("Metrics could not be computed: "), body)
+    assert.ok(body.includes("sink read failed"), body)
+    assert.equal(body.split("\n").length, 1)
   } finally {
     await h.dispose()
   }
@@ -501,6 +576,8 @@ test("a telemetry sink whose read rejects becomes the one-line error message", a
 // ---- Background work and disposal ---------------------------------------------------------------------------
 test("dispose aborts the watcher and disposes every registration", async () => {
   const h = await setup()
+  // Both commands (metrics and self-assessment) have their own transform registration.
+  assert.equal(h.command.registrations.length, 2)
   const command = addedCommand(h.command)
   await command.execute({ sessionID: "ses_a", prompt: { text: "" }, delivery: "queue" })
 

@@ -20,8 +20,6 @@ const PREFIX = "telemetry:"
 const META_KEY = "telemetry:meta"
 const SCAN_PAGE_LIMIT = 100
 const STRING_LIMIT = 200
-const LIST_ITEMS = 20
-const LIST_STRING_LIMIT = 120
 
 type StoredObject = { [key: string]: StoredValue }
 
@@ -61,64 +59,7 @@ function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
-/** At most `LIST_ITEMS` string entries, each truncated to `LIST_STRING_LIMIT`; non-strings are skipped. */
-function asStringList(value: unknown): StoredValue[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const out: StoredValue[] = []
-  for (const item of value) {
-    if (out.length >= LIST_ITEMS) break
-    if (typeof item !== "string") continue
-    out.push(truncate(item, LIST_STRING_LIMIT))
-  }
-  return out
-}
-
-function asRules(value: unknown): StoredObject | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined
-  const source = value as { [key: string]: unknown }
-  const rules: StoredObject = {}
-  const low = asNumber(source.low)
-  if (low !== undefined) rules.low = low
-  const medium = asNumber(source.medium)
-  if (medium !== undefined) rules.medium = medium
-  const high = asNumber(source.high)
-  if (high !== undefined) rules.high = high
-  return rules
-}
-
 // ---- Per-kind allowlists ------------------------------------------------------------------------------------
-
-function sanitizeSetup(source: { [key: string]: unknown }): StoredObject {
-  const value: StoredObject = {}
-  value.kind = "setup"
-  const buildId = asString(source.buildId)
-  if (buildId !== undefined) value.buildId = buildId
-  const version = asString(source.version)
-  if (version !== undefined) value.version = version
-  const optionErrors = asStringList(source.optionErrors)
-  if (optionErrors !== undefined) value.optionErrors = optionErrors
-  const unknownModels = asStringList(source.unknownModels)
-  if (unknownModels !== undefined) value.unknownModels = unknownModels
-  const rules = asRules(source.rules)
-  if (rules !== undefined) value.rules = rules
-  return value
-}
-
-function sanitizePermission(source: { [key: string]: unknown }): StoredObject {
-  const value: StoredObject = {}
-  value.kind = "permission"
-  const sessionID = asString(source.sessionID)
-  if (sessionID !== undefined) value.sessionID = sessionID
-  const agent = asString(source.agent)
-  if (agent !== undefined) value.agent = agent
-  const action = asString(source.action)
-  if (action !== undefined) value.action = action
-  const ruleClass = asString(source.ruleClass)
-  if (ruleClass !== undefined) value.ruleClass = ruleClass
-  const effect = asString(source.effect)
-  if (effect !== undefined) value.effect = effect
-  return value
-}
 
 function sanitizeFailure(source: { [key: string]: unknown }): StoredObject {
   const value: StoredObject = {}
@@ -141,10 +82,6 @@ function sanitize(record: unknown): StoredObject | undefined {
   if (record === null || typeof record !== "object" || Array.isArray(record)) return undefined
   const source = record as { [key: string]: unknown }
   switch (source.kind) {
-    case "setup":
-      return sanitizeSetup(source)
-    case "permission":
-      return sanitizePermission(source)
     case "failure":
       return sanitizeFailure(source)
     default:
@@ -168,52 +105,25 @@ function isMeta(value: StoredValue | undefined): value is Meta {
 }
 
 /**
- * Drops the removed `program` and `tier` keys from a stored permission record on read, so a value seeded or
- * written by an older build (or tampered storage) cannot resurface. Other fields are left untouched.
+ * Validates a stored record just enough to type it: the `failure` kind, finite numeric at and seq. Any other
+ * kind is dropped, so a record seeded or written by an older build cannot resurface.
  */
-function cleanStoredPermission(source: { [key: string]: StoredValue }): { [key: string]: StoredValue } {
-  const copy = { ...source }
-  delete copy.program
-  delete copy.tier
-  return copy
-}
-
-/** Validates a stored record just enough to type it: known kind, finite numeric at and seq. */
 function parseStored(value: StoredValue | undefined): TelemetryRecord | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined
   const source = value as { [key: string]: StoredValue }
-  const kind = source.kind
-  if (
-    kind !== "setup" &&
-    kind !== "permission" &&
-    kind !== "failure"
-  ) {
-    return undefined
-  }
+  if (source.kind !== "failure") return undefined
   if (typeof source.at !== "number" || !Number.isFinite(source.at)) return undefined
   if (typeof source.seq !== "number" || !Number.isFinite(source.seq)) return undefined
-  if (kind === "permission") return cleanStoredPermission(source) as unknown as TelemetryRecord
   return value as unknown as TelemetryRecord
 }
 
 // ---- Factory ------------------------------------------------------------------------------------------------
 
 /**
- * Creates the debug-log sink. With `enabled === false` every method is a no-op that never touches the port.
- * Otherwise writes are serialized through one promise chain and the ring keeps the newest `cap` records.
+ * Creates the debug-log sink, which is on whenever it is created. Writes are serialized through one promise
+ * chain and the ring keeps the newest `cap` records.
  */
-export function createRingSink(port: StoragePort, clock: Clock, enabled: boolean, cap = 500): RecordSink {
-  if (!enabled) {
-    return {
-      write() {
-        // Telemetry is off: nothing is recorded and the port is never touched.
-      },
-      read() {
-        return Promise.resolve([] as readonly TelemetryRecord[])
-      },
-    }
-  }
-
+export function createRingSink(port: StoragePort, clock: Clock, cap = 500): RecordSink {
   let meta: Meta | undefined
   let chain: Promise<void> = Promise.resolve()
 

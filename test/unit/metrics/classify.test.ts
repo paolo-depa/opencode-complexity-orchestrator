@@ -1,6 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { classify, failureClass, parseEscalation, tierOfAgent } from "../../../src/metrics/classify.ts"
+import { classify, parseEscalation } from "../../../src/metrics/classify.ts"
+import { failureClass } from "../../../src/failure.ts"
+import { tierOfAgent } from "../../../src/tiers.ts"
 import type { ChildInfo, Tokens } from "../../../src/metrics/types.ts"
 
 const tokens: Tokens = { input: 1, cacheRead: 2, cacheWrite: 3, output: 4, reasoning: 5 }
@@ -27,10 +29,10 @@ test("tierOfAgent maps current agent names", () => {
   assert.equal(tierOfAgent("complexity-high"), "high")
 })
 
-test("tierOfAgent maps legacy agent names", () => {
-  assert.equal(tierOfAgent("tier-low"), "low")
-  assert.equal(tierOfAgent("tier-medium"), "medium")
-  assert.equal(tierOfAgent("tier-high"), "high")
+test("tierOfAgent rejects legacy agent names", () => {
+  assert.equal(tierOfAgent("tier-low"), undefined)
+  assert.equal(tierOfAgent("tier-medium"), undefined)
+  assert.equal(tierOfAgent("tier-high"), undefined)
 })
 
 test("tierOfAgent rejects unknown and malformed names", () => {

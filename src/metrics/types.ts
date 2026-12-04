@@ -1,7 +1,9 @@
-// Types only: no runtime code, no imports. Shared by the pure metrics modules and by source.ts, which adapts
+// Types only: no runtime code. Shared by the pure metrics modules and by source.ts, which adapts
 // ctx.session / ctx.model to SessionSource. All times are epoch milliseconds, all money is USD.
+import type { Complexity } from "../tiers.ts"
 
-export type Tier = "low" | "medium" | "high"
+/** The three complexity tiers. Kept as `Tier` so the metrics code reads naturally. */
+export type Tier = Complexity
 /** Dispatch outcomes. blocked = final reply starts with `BLOCKED:`, escalated = starts with `ESCALATE:`. */
 export type DispatchOutcome = "done" | "escalated" | "blocked" | "failed"
 /** unknown = the model's catalog price list is empty; free = it holds only zero prices; priced = a non-zero price exists. */
@@ -246,3 +248,16 @@ export type MetricsScope =
 export type ScopeParse =
   | { readonly ok: true; readonly scope: MetricsScope }
   | { readonly ok: false; readonly message: string }
+
+// ---- /self-assessment facts ---------------------------------------------------------------------------------
+
+/** One job's report plus the dispatches it was built from; the facts text lists dispatch metadata only, no text. */
+export interface AssessInput {
+  readonly report: JobReport
+  readonly dispatches: readonly Dispatch[]
+}
+
+/** What the `/self-assessment` facts text is built from: one job, or a whole session and its job inputs. */
+export type AssessFacts =
+  | { readonly kind: "job"; readonly input: AssessInput }
+  | { readonly kind: "session"; readonly session: SessionReport; readonly inputs: readonly AssessInput[] }

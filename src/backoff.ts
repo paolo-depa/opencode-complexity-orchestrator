@@ -1,6 +1,6 @@
 // Pure retry/backoff policy for rate-limit and quota failures. No I/O, no environment, no side effects.
 // A decision of undefined means "not ours": leave OpenCode's own retry handling untouched.
-import { failureClass } from "./metrics/classify.ts"
+import { failureClass } from "./failure.ts"
 
 export const BACKOFF_LEVELS = ["short", "standard", "long"] as const
 

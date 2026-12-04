@@ -1,21 +1,10 @@
 import { BACKOFF_LEVELS, isBackoffLevel, type BackoffLevel } from "./backoff.ts"
-import { printable } from "./text.ts"
+import { COMPLEXITIES, type Complexity } from "./tiers.ts"
 
-export const COMPLEXITIES = ["low", "medium", "high"] as const
-export type Complexity = (typeof COMPLEXITIES)[number]
+export { COMPLEXITIES, type Complexity }
 
 export const EXPIRY_ACTIONS = ["ask", "loop"] as const
 export type ExpiryAction = (typeof EXPIRY_ACTIONS)[number]
-
-export type RemoteLevel = "allow" | "ask" | "deny"
-
-export interface OrchestratorRemote {
-  read: RemoteLevel
-  write: "ask" | "deny"
-  git: boolean
-  github: boolean
-  extraCommands: string[]
-}
 
 export interface ModelRef {
   providerID: string
@@ -29,72 +18,28 @@ export interface Config {
   overrides: Partial<Record<Complexity, string>>
   backoff: Record<Complexity, BackoffLevel>
   onBackoffExpire: Record<Complexity, ExpiryAction>
-  orchestratorRemote: OrchestratorRemote | false
   telemetry: boolean
 }
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] }
 
-const OPTION_KEYS = ["models", "orchestratorModel", "overrides", "backoff", "onBackoffExpire", "orchestratorRemote", "telemetry"]
-
-const ORCHESTRATOR_REMOTE_KEYS = ["read", "write", "git", "github", "extraCommands"]
+const OPTION_KEYS = ["models", "orchestratorModel", "overrides", "backoff", "onBackoffExpire", "telemetry"]
 
 const TELEMETRY_KEYS = ["replies"]
 
-const DEFAULT_ORCHESTRATOR_REMOTE: OrchestratorRemote = {
-  read: "allow",
-  write: "ask",
-  git: true,
-  github: true,
-  extraCommands: [],
-}
-
-function defaultOrchestratorRemote(): OrchestratorRemote {
-  return { ...DEFAULT_ORCHESTRATOR_REMOTE, extraCommands: [] }
-}
-
 const BACKOFF_LEVEL_LIST = BACKOFF_LEVELS.map((level) => `"${level}"`).join(", ").replace(/, ([^,]*)$/, " or $1")
 
-function defaultBackoff(): Record<Complexity, BackoffLevel> {
-  return { low: "standard", medium: "standard", high: "standard" }
-}
+const DEFAULT_BACKOFF: Record<Complexity, BackoffLevel> = { low: "standard", medium: "standard", high: "standard" }
+
+const DEFAULT_ON_BACKOFF_EXPIRE: Record<Complexity, ExpiryAction> = { low: "ask", medium: "ask", high: "ask" }
 
 function isExpiryAction(value: unknown): value is ExpiryAction {
   return (EXPIRY_ACTIONS as readonly unknown[]).includes(value)
 }
 
-function defaultOnBackoffExpire(): Record<Complexity, ExpiryAction> {
-  return { low: "ask", medium: "ask", high: "ask" }
-}
-
-/**
- * True when `value` contains a character `printable` would replace, except those listed in `allowed`. Used to
- * reject control and formatting characters without echoing the offending value back in the error message.
- */
-function containsUnprintable(value: string, allowed = ""): boolean {
-  for (const char of value) {
-    if (allowed.includes(char)) continue
-    if (printable(char) !== char) return true
-  }
-  return false
-}
-
-function checkExtraCommand(value: unknown): { command: string } | { error: string } {
-  if (typeof value !== "string") return { error: "must be a non-empty string" }
-  const trimmed = value.trim()
-  if (trimmed === "") return { error: "must be a non-empty string" }
-  if (trimmed.includes("\n") || trimmed.includes("\r")) return { error: "must not contain a newline" }
-  if (containsUnprintable(trimmed)) return { error: "must not contain control or formatting characters" }
-  if (trimmed.startsWith("*") || trimmed.startsWith("?")) {
-    return { error: `must start with a program name, not a wildcard (got "${trimmed}")` }
-  }
-  return { command: trimmed }
-}
-
 export function parseModel(spec: unknown): ModelRef | string {
   if (typeof spec !== "string" || spec.trim() === "") return "must be a non-empty string like provider/model or provider/model#variant"
   const text = spec.trim()
-  if (containsUnprintable(text)) return "must not contain control or formatting characters"
   const hash = text.indexOf("#")
   const ref = hash === -1 ? text : text.slice(0, hash)
   const variant = hash === -1 ? undefined : text.slice(hash + 1)
@@ -110,6 +55,31 @@ export function formatModel(model: ModelRef): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function parseTierMap<T>(
+  raw: unknown,
+  name: string,
+  notObjectMessage: string,
+  parseValue: (value: unknown, tierKey: string) => { value: T } | { error: string } | undefined,
+  errors: string[],
+): Partial<Record<Complexity, T>> {
+  const result: Partial<Record<Complexity, T>> = {}
+  if (!isRecord(raw)) {
+    errors.push(notObjectMessage)
+    return result
+  }
+  for (const key of Object.keys(raw)) {
+    if (!(COMPLEXITIES as readonly string[]).includes(key)) {
+      errors.push(`${name}.${key} is not a complexity (use low, medium, high)`)
+      continue
+    }
+    const parsed = parseValue(raw[key], key)
+    if (parsed === undefined) continue
+    if ("error" in parsed) errors.push(parsed.error)
+    else result[key as Complexity] = parsed.value
+  }
+  return result
 }
 
 export function parseOptions(options: unknown): ParseResult {
@@ -147,122 +117,29 @@ export function parseOptions(options: unknown): ParseResult {
     else orchestratorModel = parsed
   }
 
-  const overrides: Partial<Record<Complexity, string>> = {}
-  if (input.overrides !== undefined) {
-    if (!isRecord(input.overrides)) {
-      errors.push("overrides must be an object like { low: \"extra instructions\" }")
-    } else {
-      for (const key of Object.keys(input.overrides)) {
-        if (!(COMPLEXITIES as readonly string[]).includes(key)) {
-          errors.push(`overrides.${key} is not a complexity (use low, medium, high)`)
-          continue
-        }
-        const value = input.overrides[key]
-        if (typeof value !== "string") {
-          errors.push(`overrides.${key} must be a string`)
-        } else {
+  const overrides =
+    input.overrides === undefined
+      ? {}
+      : parseTierMap(input.overrides, "overrides", 'overrides must be an object like { low: "extra instructions" }', (value, tierKey) => {
+          if (typeof value !== "string") return { error: `overrides.${tierKey} must be a string` }
           const trimmed = value.trim()
-          if (trimmed !== "" && containsUnprintable(trimmed, "\n\t")) {
-            errors.push(`overrides.${key} must not contain control or formatting characters`)
-          } else if (trimmed !== "") {
-            overrides[key as Complexity] = trimmed
-          }
-        }
-      }
-    }
+          return trimmed === "" ? undefined : { value: trimmed }
+        }, errors)
+
+  const backoff = {
+    ...DEFAULT_BACKOFF,
+    ...(input.backoff === undefined
+      ? {}
+      : parseTierMap(input.backoff, "backoff", 'backoff must be an object like { low: "short", high: "long" }', (value, tierKey) =>
+          isBackoffLevel(value) ? { value } : { error: `backoff.${tierKey} must be ${BACKOFF_LEVEL_LIST}` }, errors)),
   }
 
-  const backoff = defaultBackoff()
-  if (input.backoff !== undefined) {
-    if (!isRecord(input.backoff)) {
-      errors.push('backoff must be an object like { low: "short", high: "long" }')
-    } else {
-      for (const key of Object.keys(input.backoff)) {
-        if (!(COMPLEXITIES as readonly string[]).includes(key)) {
-          errors.push(`backoff.${key} is not a complexity (use low, medium, high)`)
-          continue
-        }
-        const value = input.backoff[key]
-        if (!isBackoffLevel(value)) {
-          errors.push(`backoff.${key} must be ${BACKOFF_LEVEL_LIST}`)
-        } else {
-          backoff[key as Complexity] = value
-        }
-      }
-    }
-  }
-
-  const onBackoffExpire = defaultOnBackoffExpire()
-  if (input.onBackoffExpire !== undefined) {
-    if (!isRecord(input.onBackoffExpire)) {
-      errors.push('onBackoffExpire must be an object like { low: "loop", high: "ask" }')
-    } else {
-      for (const key of Object.keys(input.onBackoffExpire)) {
-        if (!(COMPLEXITIES as readonly string[]).includes(key)) {
-          errors.push(`onBackoffExpire.${key} is not a complexity (use low, medium, high)`)
-          continue
-        }
-        const value = input.onBackoffExpire[key]
-        if (!isExpiryAction(value)) {
-          errors.push(`onBackoffExpire.${key} must be "ask" or "loop"`)
-        } else {
-          onBackoffExpire[key as Complexity] = value
-        }
-      }
-    }
-  }
-
-  let orchestratorRemote: OrchestratorRemote | false = defaultOrchestratorRemote()
-  if (input.orchestratorRemote !== undefined) {
-    const value = input.orchestratorRemote
-    if (value === true) {
-      // keep the defaults
-    } else if (value === false) {
-      orchestratorRemote = false
-    } else if (!isRecord(value)) {
-      errors.push('orchestratorRemote must be true, false or an object like { read: "allow", write: "ask" }')
-    } else {
-      const remoteConfig = defaultOrchestratorRemote()
-      for (const key of Object.keys(value)) {
-        const setting = value[key]
-        switch (key) {
-          case "read":
-            if (setting === "allow" || setting === "ask" || setting === "deny") remoteConfig.read = setting
-            else errors.push('orchestratorRemote.read must be "allow", "ask" or "deny"')
-            break
-          case "write":
-            if (setting === "ask" || setting === "deny") remoteConfig.write = setting
-            else if (setting === "allow")
-              errors.push('orchestratorRemote.write must be "ask" or "deny" (never "allow": remote writes always need the user\'s approval)')
-            else errors.push('orchestratorRemote.write must be "ask" or "deny"')
-            break
-          case "git":
-            if (typeof setting === "boolean") remoteConfig.git = setting
-            else errors.push("orchestratorRemote.git must be a boolean")
-            break
-          case "github":
-            if (typeof setting === "boolean") remoteConfig.github = setting
-            else errors.push("orchestratorRemote.github must be a boolean")
-            break
-          case "extraCommands":
-            if (!Array.isArray(setting)) {
-              errors.push("orchestratorRemote.extraCommands must be an array of command strings")
-            } else {
-              const commands: string[] = []
-              setting.forEach((entry, index) => {
-                const checked = checkExtraCommand(entry)
-                if ("error" in checked) errors.push(`orchestratorRemote.extraCommands[${index}] ${checked.error}`)
-                else commands.push(checked.command)
-              })
-              remoteConfig.extraCommands = commands
-            }
-            break
-          default:
-            errors.push(`orchestratorRemote.${key} is not a recognised option (use ${ORCHESTRATOR_REMOTE_KEYS.join(", ")})`)
-        }
-      }
-      orchestratorRemote = remoteConfig
-    }
+  const onBackoffExpire = {
+    ...DEFAULT_ON_BACKOFF_EXPIRE,
+    ...(input.onBackoffExpire === undefined
+      ? {}
+      : parseTierMap(input.onBackoffExpire, "onBackoffExpire", 'onBackoffExpire must be an object like { low: "loop", high: "ask" }', (value, tierKey) =>
+          isExpiryAction(value) ? { value } : { error: `onBackoffExpire.${tierKey} must be "ask" or "loop"` }, errors)),
   }
 
   // `true` or any valid object turns the debug log on. The object form (`{ "replies": ... }`) is how the log
@@ -288,30 +165,5 @@ export function parseOptions(options: unknown): ParseResult {
 
   if (errors.length > 0) return { ok: false, errors }
   const complete = models as Record<Complexity, ModelRef>
-  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, overrides, backoff, onBackoffExpire, orchestratorRemote, telemetry } }
-}
-
-export interface AvailableModel {
-  providerID: string
-  id: string
-  variants?: readonly string[]
-}
-
-export function findUnavailable(config: Config, available: readonly AvailableModel[]): string[] {
-  const known = new Map(available.map((model) => [`${model.providerID}/${model.id}`, model]))
-  const wanted: [string, ModelRef][] = [
-    ...COMPLEXITIES.map((complexity): [string, ModelRef] => [`models.${complexity}`, config.models[complexity]]),
-    ["orchestratorModel", config.orchestratorModel],
-  ]
-  const problems: string[] = []
-  for (const [option, model] of wanted) {
-    const found = known.get(`${model.providerID}/${model.id}`)
-    if (!found) {
-      problems.push(`${option}: ${model.providerID}/${model.id} is not an available model (check the spelling, and that the provider is connected; open /models to see valid ids)`)
-    } else if (model.variant && found.variants && !found.variants.includes(model.variant)) {
-      const offered = found.variants.length > 0 ? found.variants.join(", ") : "none"
-      problems.push(`${option}: ${model.providerID}/${model.id} has no variant "${model.variant}" (it offers: ${offered})`)
-    }
-  }
-  return problems
+  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, overrides, backoff, onBackoffExpire, telemetry } }
 }

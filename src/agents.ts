@@ -1,5 +1,6 @@
-import { COMPLEXITIES, type Complexity, type Config, type ModelRef } from "./config.ts"
-import { AGENT_IDS, orchestratorPermissions, setupNeededPermissions, tierPermissions, type Rule } from "./permissions.ts"
+import { AGENT_IDS, COMPLEXITIES, type Complexity } from "./tiers.ts"
+import type { Config, ModelRef } from "./config.ts"
+import { orchestratorPermissions, setupNeededPermissions, tierPermissions, type Rule } from "./permissions.ts"
 import { orchestratorPrompt, setupNeededPrompt, tierPrompt, TIER_DESCRIPTION } from "./prompts.ts"
 
 export interface AgentSpec {
@@ -26,7 +27,7 @@ export function buildAgents(config: Config, buildId: string): AgentSpec[] {
     mode: "primary",
     model: config.orchestratorModel,
     system: orchestratorPrompt(config),
-    permissions: orchestratorPermissions(config.orchestratorRemote),
+    permissions: orchestratorPermissions(),
   }
   return [orchestrator, ...tiers]
 }

@@ -1,19 +1,17 @@
 // Pure orchestration of the metrics reports over ports. No `ctx` here: the caller supplies a `Jobs` store,
 // a `SessionSource` and a `Clock`, so the whole module is testable without OpenCode. `report` never swallows
 // errors (the caller decides what to show); `parseScope` is a total parser that never throws.
-//
-// Task 1 of the metrics feature. `/metrics debug` is delegated to an optional `debug` reader so a later task
-// (C4) can plug a telemetry-backed reader in without changing this module's shape.
 
 import type {
+  AssessInput,
   ChildInfo,
   ChildRef,
   Clock,
   Dispatch,
   JobMarker,
-  JobReport,
   MetricsScope,
   ScopeParse,
+  SessionReport,
   SessionSource,
 } from "./types.ts"
 import type { Jobs } from "./jobs.ts"
@@ -21,9 +19,13 @@ import { reconcile } from "./jobs.ts"
 import { classify } from "./classify.ts"
 import { jobReport, orchestratorUsage, sessionReport } from "./aggregate.ts"
 import { renderJob, renderNotFound, renderSession } from "./render.ts"
+import { renderAssessFacts } from "./assess.ts"
 
-/** The one-line help printed for any argument that does not parse. */
+/** The one-line help printed for any `/metrics` argument that does not parse. */
 const USAGE = "Usage: /metrics | /metrics job <n> | /metrics session [id] | /metrics debug [n]"
+
+/** The one-line help printed for any `/self-assessment` argument that does not parse. */
+const ASSESS_USAGE = "Usage: /self-assessment | /self-assessment job <n> | /self-assessment session [id]"
 
 /** How many child sessions are classified at the same time. */
 const CHILD_CONCURRENCY = 4
@@ -40,12 +42,14 @@ export interface MetricsDeps {
 export interface Metrics {
   /** The Markdown body of the report for `scope`, in `sessionID`. Never wrapped with the metrics marker. */
   report(scope: MetricsScope, sessionID: string): Promise<string>
+  /** The `/self-assessment` facts text for `scope`, in `sessionID`. */
+  assess(scope: MetricsScope, sessionID: string): Promise<string>
 }
 
 // ---- Argument parsing ---------------------------------------------------------------------------------------
 
-function usage(): ScopeParse {
-  return { ok: false, message: USAGE }
+function usage(message: string): ScopeParse {
+  return { ok: false, message }
 }
 
 /** A positive decimal integer token, or undefined. */
@@ -55,22 +59,17 @@ function positiveInt(token: string): number | undefined {
   return value >= 1 ? value : undefined
 }
 
-/** Strips ONE optional leading `/metrics` (case-insensitive, followed by whitespace or end). */
-function stripCommand(text: string): string {
+/** Strips ONE optional leading command word (case-insensitive, followed by whitespace or end). */
+function stripCommand(text: string, command: string): string {
   const trimmed = text.trim()
-  if (!trimmed.toLowerCase().startsWith("/metrics")) return trimmed
-  const rest = trimmed.slice("/metrics".length)
+  if (!trimmed.toLowerCase().startsWith(command)) return trimmed
+  const rest = trimmed.slice(command.length)
   if (rest.length === 0) return ""
   return /^\s/.test(rest) ? rest.trim() : trimmed
 }
 
-/**
- * Parses the `/metrics` argument text. Keywords are case-insensitive and extra spaces are tolerated.
- * For a debug scope, `job` is reused to carry the record count: `{ kind: "debug", job: n }` means
- * "the last n records" (default 20 is applied by the reader).
- */
-export function parseScope(text: string): ScopeParse {
-  const body = stripCommand(text)
+/** Parses the keyword body shared by both commands; `debug` is accepted only when `allowDebug` is set. */
+function parseBody(body: string, allowDebug: boolean, usageText: string): ScopeParse {
   if (body.length === 0) return { ok: true, scope: { kind: "latest" } }
 
   const tokens = body.split(/\s+/)
@@ -81,25 +80,42 @@ export function parseScope(text: string): ScopeParse {
       const job = positiveInt(tokens[1])
       if (job !== undefined) return { ok: true, scope: { kind: "job", job } }
     }
-    return usage()
+    return usage(usageText)
   }
 
   if (head === "session") {
     if (tokens.length === 1) return { ok: true, scope: { kind: "session" } }
     if (tokens.length === 2) return { ok: true, scope: { kind: "session", sessionID: tokens[1] } }
-    return usage()
+    return usage(usageText)
   }
 
-  if (head === "debug") {
+  if (allowDebug && head === "debug") {
     if (tokens.length === 1) return { ok: true, scope: { kind: "debug" } }
     if (tokens.length === 2) {
       const job = positiveInt(tokens[1])
       if (job !== undefined) return { ok: true, scope: { kind: "debug", job } }
     }
-    return usage()
+    return usage(usageText)
   }
 
-  return usage()
+  return usage(usageText)
+}
+
+/**
+ * Parses the `/metrics` argument text. Keywords are case-insensitive and extra spaces are tolerated.
+ * For a debug scope, `job` is reused to carry the record count: `{ kind: "debug", job: n }` means
+ * "the last n records" (default 20 is applied by the reader).
+ */
+export function parseScope(text: string): ScopeParse {
+  return parseBody(stripCommand(text, "/metrics"), true, USAGE)
+}
+
+/**
+ * Parses the `/self-assessment` argument text. Same forms and rules as `parseScope`, except the command
+ * word is `/self-assessment` and the `debug` form is not accepted.
+ */
+export function parseAssessScope(text: string): ScopeParse {
+  return parseBody(stripCommand(text, "/self-assessment"), false, ASSESS_USAGE)
 }
 
 // ---- Helpers ------------------------------------------------------------------------------------------------
@@ -141,15 +157,16 @@ export function createMetrics(deps: MetricsDeps): Metrics {
   const { jobs, source, clock } = deps
 
   /**
-   * Builds one job report from its marker. `refs` are the direct children of `sessionID`, read once by the
-   * caller and shared by every job. Children are classified at most `CHILD_CONCURRENCY` at a time.
+   * Builds one job report and the dispatches it was built from, from its marker. `refs` are the direct
+   * children of `sessionID`, read once by the caller and shared by every job. Children are classified at
+   * most `CHILD_CONCURRENCY` at a time.
    */
   async function buildJobReport(
     sessionID: string,
     marker: JobMarker,
     nextStart: number | undefined,
     refs: readonly ChildRef[],
-  ): Promise<JobReport> {
+  ): Promise<AssessInput> {
     const now = clock.now()
     const reconciledIDs = reconcile(marker, nextStart, refs)
 
@@ -173,41 +190,37 @@ export function createMetrics(deps: MetricsDeps): Metrics {
 
     const read = await source.steps(sessionID, marker.start, marker.end ?? now)
     const usage = orchestratorUsage(read.steps)
-    return jobReport(marker, dispatches, usage, {
+    const report = jobReport(marker, dispatches, usage, {
       reconciled: reconciledIDs.length,
       orchTruncated: !read.complete,
       now,
     })
+    return { report, dispatches }
   }
 
-  async function reportLatest(sessionID: string, scope: MetricsScope): Promise<string> {
-    const marker = await jobs.latest(sessionID)
-    if (marker === undefined) return renderNotFound(scope)
+  /** Reads the session's markers and children, then builds the job input for `marker`. */
+  async function jobInput(sessionID: string, marker: JobMarker): Promise<AssessInput> {
     const markers = await jobs.list(sessionID)
     const refs = await source.children(sessionID)
-    return renderJob(await buildJobReport(sessionID, marker, nextStartOf(markers, marker), refs))
+    return buildJobReport(sessionID, marker, nextStartOf(markers, marker), refs)
   }
 
-  async function reportJob(sessionID: string, scope: MetricsScope & { readonly kind: "job"; readonly job: number }): Promise<string> {
-    const marker = await jobs.get(sessionID, scope.job)
-    if (marker === undefined) return renderNotFound(scope)
-    const markers = await jobs.list(sessionID)
-    const refs = await source.children(sessionID)
-    return renderJob(await buildJobReport(sessionID, marker, nextStartOf(markers, marker), refs))
-  }
-
-  async function reportSession(sessionID: string, scope: MetricsScope & { readonly kind: "session" }): Promise<string> {
+  /** Builds a session report plus its per-job inputs, or undefined when the session has no jobs. */
+  async function buildSession(
+    sessionID: string,
+    scope: MetricsScope & { readonly kind: "session" },
+  ): Promise<{ readonly session: SessionReport; readonly inputs: readonly AssessInput[] } | undefined> {
     const target = scope.sessionID ?? sessionID
     const markers = await jobs.list(target)
-    if (markers.length === 0) return renderNotFound(scope)
+    if (markers.length === 0) return undefined
 
     const now = clock.now()
     const refs = await source.children(target)
 
     // Jobs are built one at a time so that the child concurrency limit (4) is global, not per job.
-    const reports: JobReport[] = []
+    const inputs: AssessInput[] = []
     for (const marker of markers) {
-      reports.push(await buildJobReport(target, marker, nextStartOf(markers, marker), refs))
+      inputs.push(await buildJobReport(target, marker, nextStartOf(markers, marker), refs))
     }
 
     // Orchestrator steps outside every job window form the `other` row. A step falls in a window when its
@@ -217,9 +230,28 @@ export function createMetrics(deps: MetricsDeps): Metrics {
       (step) => !markers.some((marker) => step.created >= marker.start && step.created <= (marker.end ?? now)),
     )
     const other = outside.length > 0 ? orchestratorUsage(outside) : undefined
-    const orchTruncated = !whole.complete || reports.some((report) => report.orchTruncated)
+    const orchTruncated = !whole.complete || inputs.some((input) => input.report.orchTruncated)
 
-    return renderSession(sessionReport(target, reports, other, { orchTruncated }))
+    const reports = inputs.map((input) => input.report)
+    return { session: sessionReport(target, reports, other, { orchTruncated }), inputs }
+  }
+
+  async function reportLatest(sessionID: string, scope: MetricsScope): Promise<string> {
+    const marker = await jobs.latest(sessionID)
+    if (marker === undefined) return renderNotFound(scope)
+    return renderJob((await jobInput(sessionID, marker)).report)
+  }
+
+  async function reportJob(sessionID: string, scope: MetricsScope & { readonly kind: "job"; readonly job: number }): Promise<string> {
+    const marker = await jobs.get(sessionID, scope.job)
+    if (marker === undefined) return renderNotFound(scope)
+    return renderJob((await jobInput(sessionID, marker)).report)
+  }
+
+  async function reportSession(sessionID: string, scope: MetricsScope & { readonly kind: "session" }): Promise<string> {
+    const built = await buildSession(sessionID, scope)
+    if (built === undefined) return renderNotFound(scope)
+    return renderSession(built.session)
   }
 
   async function report(scope: MetricsScope, sessionID: string): Promise<string> {
@@ -238,5 +270,28 @@ export function createMetrics(deps: MetricsDeps): Metrics {
     }
   }
 
-  return { report }
+  /** Renders the facts text for one job, or not-found when `marker` is missing. */
+  async function assessJob(sessionID: string, scope: MetricsScope, marker: JobMarker | undefined): Promise<string> {
+    if (marker === undefined) return renderNotFound(scope)
+    const input = await jobInput(sessionID, marker)
+    return renderAssessFacts({ kind: "job", input })
+  }
+
+  async function assess(scope: MetricsScope, sessionID: string): Promise<string> {
+    switch (scope.kind) {
+      case "latest":
+        return assessJob(sessionID, scope, await jobs.latest(sessionID))
+      case "job":
+        return assessJob(sessionID, scope, await jobs.get(sessionID, scope.job))
+      case "session": {
+        const built = await buildSession(sessionID, scope)
+        if (built === undefined) return renderNotFound(scope)
+        return renderAssessFacts({ kind: "session", session: built.session, inputs: built.inputs })
+      }
+      case "debug":
+        return renderNotFound(scope)
+    }
+  }
+
+  return { report, assess }
 }

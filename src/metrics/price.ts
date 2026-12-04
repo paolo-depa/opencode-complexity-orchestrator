@@ -40,15 +40,3 @@ export function priceState(cost: readonly ModelPriceTier[] | undefined | null): 
   }
   return sawUnknown ? "unknown" : "free"
 }
-
-/**
- * Combine the price states of several dispatches/steps that are summed. This only says whether EVERYTHING is
- * priceable: any "unknown" input makes the total "unknown" (the caller renders that total as partial, and a total
- * of only-unknown rows as "n/a"); otherwise any "priced" input makes it "priced"; else all are "free".
- * Callers that need partial detail count the individual states themselves.
- */
-export function combinePrice(a: Price, b: Price): Price {
-  if (a === "unknown" || b === "unknown") return "unknown"
-  if (a === "priced" || b === "priced") return "priced"
-  return "free"
-}

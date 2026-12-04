@@ -102,7 +102,9 @@ test("start abandons an open job, keeping its children, number and label", async
   assert.equal(second.job, 2)
   assert.equal(second.status, "open")
   // The new job is the open one.
-  assert.equal((await jobs.ensureOpen(SESSION)).job, 2)
+  const openJob = await jobs.latest(SESSION)
+  assert.equal(openJob?.job, 2)
+  assert.equal(openJob?.status, "open")
   assert.equal((await jobs.list(SESSION)).filter((m) => m.status === "open").length, 1)
 })
 
@@ -131,18 +133,7 @@ test("end returns undefined when nothing is open", async () => {
   assert.equal(await jobs.end(SESSION), undefined)
 })
 
-// ---- ensureOpen and attach ----------------------------------------------------------------------------------
-
-test("ensureOpen creates an unlabelled open job exactly once", async () => {
-  const jobs = createJobs(new FakePort(), fakeClock())
-  const first = await jobs.ensureOpen(SESSION)
-  const second = await jobs.ensureOpen(SESSION)
-
-  assert.equal(first.job, 1)
-  assert.equal(first.label, undefined)
-  assert.equal(second.job, 1)
-  assert.equal((await jobs.list(SESSION)).length, 1)
-})
+// ---- attach -------------------------------------------------------------------------------------------------
 
 test("attach opens a job when none is open and is idempotent", async () => {
   const jobs = createJobs(new FakePort(), fakeClock())

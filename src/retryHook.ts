@@ -1,8 +1,8 @@
 // Registers the OpenCode retry hook that applies the configured backoff policy to the worker tiers.
 // Pure decision logic lives in backoff.ts; this file only maps agents to tiers and assigns decisions.
 import { retryDecision } from "./backoff.ts"
-import type { Complexity, Config } from "./config.ts"
-import { AGENT_IDS } from "./permissions.ts"
+import type { Config } from "./config.ts"
+import { tierOfAgent } from "./tiers.ts"
 
 export interface RetryError {
   readonly type: string
@@ -32,12 +32,6 @@ export interface RetryHookContext {
   }
 }
 
-const TIER_BY_AGENT: Readonly<Record<string, Complexity>> = {
-  [AGENT_IDS.low]: "low",
-  [AGENT_IDS.medium]: "medium",
-  [AGENT_IDS.high]: "high",
-}
-
 /**
  * Registers the retry hook for the worker tiers and returns its registration. Returns undefined when
  * the host exposes no session hook, so older hosts and test fakes keep working.
@@ -53,7 +47,7 @@ export async function registerRetryHook(
   if (typeof session?.hook !== "function") return undefined
   return session.hook("retry", (event) => {
     try {
-      const tier = TIER_BY_AGENT[event.agent]
+      const tier = tierOfAgent(event.agent)
       if (tier === undefined) return
       const decision = retryDecision({ error: event.error, attempt: event.attempt }, config.backoff[tier])
       if (decision !== undefined) event.decision = decision
