@@ -1,6 +1,5 @@
-// Types only. Every record field is allowlisted: ids, enums, counts, error KEYS and classes, plus (for shell
-// permission asks) a sanitized program name. Never prompts, file contents, credentials, command arguments or the
-// full command text.
+// Types only. Every record field is allowlisted: ids, enums, counts, error KEYS and classes. Never prompts, file
+// contents, credentials, command arguments or the full command text.
 
 interface RecordBase {
   /** Epoch ms, set by the sink from its clock. */
@@ -28,13 +27,6 @@ export interface PermissionRecord extends RecordBase {
   /** Coarse class of the matched rule (e.g. "remote-shell", "env-file", "default"), never the resource itself. */
   readonly ruleClass: string
   readonly effect: "allow" | "deny" | "ask"
-  /**
-   * For `shell` actions only: the FIRST word of the command, kept only when it is a plain program name
-   * (`^[A-Za-z0-9._+-]{1,32}$`, no `/` or `\`), otherwise `"other"`. Never the arguments or full command.
-   */
-  readonly program?: string
-  /** For `shell` actions only: the worker tier, derived from the session agent id when known. */
-  readonly tier?: "low" | "medium" | "high"
 }
 
 export interface FailureRecord extends RecordBase {

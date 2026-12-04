@@ -3,8 +3,6 @@ import assert from "node:assert/strict"
 import { buildAgents, buildSetupNeeded } from "../../src/agents.ts"
 import { parseOptions } from "../../src/config.ts"
 import { AGENT_IDS, BASE_POLICY, JOB_TOOL } from "../../src/permissions.ts"
-import { credentialReadRules, credentialShellRules } from "../../src/remote.ts"
-import { tierShellRules } from "../../src/tierShell.ts"
 import { resolve, resolveCommand } from "../helpers/resolve.ts"
 
 function config(extra: Record<string, unknown> = {}) {
@@ -35,44 +33,26 @@ test("orchestrator can only launch the three tiers and cannot edit, run shell or
   assert.equal(subagentRules[0].effect, "deny", "the broad deny must come first so the specific allows win (last match wins)")
 })
 
-test("tiers deny remote commands by default, high asks, and no tier can launch subagents", () => {
-  const [, low, medium, high] = buildAgents(config(), "x")
-  const expected = { [AGENT_IDS.low]: "deny", [AGENT_IDS.medium]: "deny", [AGENT_IDS.high]: "ask" } as const
-  for (const tier of [low, medium, high]) {
-    const remote = expected[tier.id as keyof typeof expected]
-    // Content, not positions: every non-shell base rule is present and the shell rules are exactly tierShellRules().
-    for (const rule of BASE_POLICY.filter((r) => r.action !== "shell")) assert.ok(tier.permissions.some((r) => r.action === rule.action && r.resource === rule.resource && r.effect === rule.effect), `${tier.id} ${rule.action} ${rule.resource}`)
-    assert.deepEqual(tier.permissions.filter((r) => r.action === "shell"), tierShellRules(remote, []), tier.id)
-    assert.equal(resolve(tier.permissions, "webfetch", "https://example.com"), remote, tier.id)
-    assert.equal(resolve(tier.permissions, "websearch", "x"), remote, tier.id)
-    assert.equal(resolveCommand(tier.permissions, "curl https://example.com"), remote, tier.id)
-    assert.equal(resolveCommand(tier.permissions, "git push origin main"), remote, tier.id)
-    assert.ok(tier.permissions.some((r) => r.action === "subagent" && r.resource === "*" && r.effect === "deny"), tier.id)
-  }
-})
-
-test("tier shell is an allow-list: read-mostly commands run, everything else asks", () => {
+test("tiers register the base policy plus exactly the two structural denies", () => {
   for (const tier of buildAgents(config(), "x").slice(1)) {
-    assert.deepEqual(tier.permissions.find((r) => r.action === "shell"), { action: "shell", resource: "*", effect: "ask" }, tier.id)
+    assert.deepEqual(tier.permissions, [
+      ...BASE_POLICY,
+      { action: "subagent", resource: "*", effect: "deny" },
+      { action: JOB_TOOL, resource: "*", effect: "deny" },
+    ], tier.id)
+  }
+})
+
+test("tiers rely on the host defaults: shell, web and unknown actions resolve to allow", () => {
+  for (const tier of buildAgents(config(), "x").slice(1)) {
     assert.equal(resolveCommand(tier.permissions, "git status"), "allow", tier.id)
-    assert.equal(resolveCommand(tier.permissions, "npm test"), "ask", tier.id)
-    assert.equal(resolveCommand(tier.permissions, "python -c 'x'"), "ask", tier.id)
+    assert.equal(resolveCommand(tier.permissions, "npm test"), "allow", tier.id)
+    assert.equal(resolveCommand(tier.permissions, "curl https://example.com"), "allow", tier.id)
+    assert.equal(resolveCommand(tier.permissions, "git push origin main"), "allow", tier.id)
+    assert.equal(resolve(tier.permissions, "webfetch", "https://example.com"), "allow", tier.id)
+    assert.equal(resolve(tier.permissions, "websearch", "x"), "allow", tier.id)
+    assert.equal(resolve(tier.permissions, "mcp-foo_bar", "*"), "allow", tier.id)
   }
-})
-
-test("no worker tier ever allows remote access", () => {
-  const remotes = ["curl https://example.com", "wget https://example.com", "git push origin main", "git -C . fetch", "gh pr list", "npm install x", "ssh host"]
-  for (const tier of buildAgents(config({ remote: { low: "ask", medium: "ask", high: "ask" } }), "x").slice(1)) {
-    for (const rule of tier.permissions) if (["webfetch", "websearch"].includes(rule.action) && rule.resource !== "*") assert.notEqual(rule.effect, "allow")
-    for (const action of ["webfetch", "websearch"]) assert.notEqual(resolve(tier.permissions, action, "x"), "allow", `${tier.id} ${action}`)
-    for (const command of remotes) assert.notEqual(resolveCommand(tier.permissions, command), "allow", `${tier.id}: ${command}`)
-  }
-})
-
-test("remote option changes the tier policy", () => {
-  const [, low, , high] = buildAgents(config({ remote: { low: "ask", high: "deny" } }), "x")
-  assert.equal(low.permissions.find((r) => r.action === "webfetch")?.effect, "ask")
-  assert.equal(high.permissions.find((r) => r.action === "webfetch")?.effect, "deny")
 })
 
 test("tier prompts carry the local-only, escalation, scope and cleanup rules", () => {
@@ -140,69 +120,26 @@ test("tiers: every verified local action resolves to allow", () => {
   }
 })
 
-test("tiers: an action no rule names asks, so a new host action or an MCP tool cannot run silently", () => {
+test("tiers: the .env read asks of the base policy still apply", () => {
   for (const tier of buildAgents(config(), "x").slice(1)) {
-    for (const action of ["mcp-foo_bar", "generate_audio", "some_future_action", "todowrite", "lsp", "task"]) {
-      assert.equal(resolve(tier.permissions, action, "*"), "ask", `${tier.id} ${action}`)
-    }
+    assert.equal(resolve(tier.permissions, "read", "/p/.env"), "ask", tier.id)
+    assert.equal(resolve(tier.permissions, "read", "/p/.env.local"), "ask", tier.id)
+    assert.equal(resolve(tier.permissions, "read", "/p/.env.example"), "allow", tier.id)
   }
 })
 
-test("tiers: the catch-all ask follows the base policy, and the .env read asks are restated after the broad read allow", () => {
+test("tiers: credential files and protected paths resolve to the host default (allow)", () => {
   for (const tier of buildAgents(config(), "x").slice(1)) {
-    const rules = tier.permissions
-    assert.deepEqual(rules.slice(0, BASE_POLICY.length), BASE_POLICY, tier.id)
-    assert.deepEqual(rules[BASE_POLICY.length], { action: "*", resource: "*", effect: "ask" }, tier.id)
-    // no later rule is a wildcard-action rule: every other rule names its action
-    assert.ok(!rules.slice(BASE_POLICY.length + 1).some((r) => r.action === "*"), tier.id)
-    const readAllow = rules.findIndex((r) => r.action === "read" && r.resource === "*" && r.effect === "allow")
-    assert.ok(readAllow > BASE_POLICY.length, tier.id)
-    for (const resource of ["*.env", "*.env.*"]) {
-      assert.ok(rules.findLastIndex((r) => r.action === "read" && r.resource === resource && r.effect === "ask") > readAllow, `${tier.id} ${resource}`)
-    }
-    assert.equal(resolve(rules, "read", "/p/.env"), "ask", tier.id)
-    assert.equal(resolve(rules, "read", "/p/.env.local"), "ask", tier.id)
-    assert.equal(resolve(rules, "read", "/p/.env.example"), "allow", tier.id)
+    assert.equal(resolve(tier.permissions, "read", "/home/u/.ssh/id_rsa"), "allow", tier.id)
+    assert.equal(resolve(tier.permissions, "edit", ".git/hooks/pre-push"), "allow", tier.id)
+    assert.equal(resolve(tier.permissions, "edit", "opencode.json"), "allow", tier.id)
+    assert.equal(resolve(tier.permissions, "external_directory", "/tmp/*"), "allow", tier.id)
   }
 })
 
-test("tiers: protected edit paths, credential reads and the job tool keep their effects after the flip", () => {
+test("tiers: generate_image and generate_video follow the host default (allow); the orchestrator and setup agent deny them", () => {
   for (const tier of buildAgents(config(), "x").slice(1)) {
-    assert.equal(resolve(tier.permissions, "edit", ".git/hooks/pre-push"), "deny", tier.id)
-    assert.equal(resolve(tier.permissions, "edit", "/home/u/p/.git/config"), "deny", tier.id)
-    assert.equal(resolve(tier.permissions, "edit", ".opencode/plugin.ts"), "ask", tier.id)
-    assert.equal(resolve(tier.permissions, "edit", "opencode.json"), "ask", tier.id)
-    assert.equal(resolve(tier.permissions, "edit", ".bashrc"), "ask", tier.id)
-    assert.equal(resolve(tier.permissions, "edit", "notes.md"), "allow", tier.id)
-    assert.equal(resolve(tier.permissions, "read", "/home/u/.ssh/id_rsa"), "deny", tier.id)
-    assert.equal(resolve(tier.permissions, "read", "/home/u/.aws/credentials"), "deny", tier.id)
-    assert.equal(resolve(tier.permissions, JOB_TOOL, "*"), "deny", tier.id)
-    assert.equal(resolve(tier.permissions, "subagent", "complexity-high"), "deny", tier.id)
-  }
-})
-
-test("tiers: external_directory asks (cd .. and paths outside the project), before the credential denies", () => {
-  for (const tier of buildAgents(config(), "x").slice(1)) {
-    assert.equal(resolve(tier.permissions, "external_directory", "/tmp/*"), "ask", tier.id)
-    assert.equal(resolve(tier.permissions, "external_directory", "/home/u/other/*"), "ask", tier.id)
-    const index = tier.permissions.findIndex((r) => r.action === "external_directory")
-    const credentialStart = tier.permissions.length - (credentialShellRules().length + credentialReadRules().length)
-    assert.ok(index > 0 && index < credentialStart, tier.id)
-  }
-  // the orchestrator is unchanged
-  assert.ok(!buildAgents(config(), "x")[0].permissions.some((r) => r.action === "external_directory"))
-})
-
-test("tiers: generate_image and generate_video follow the tier's remote level; the orchestrator and setup agent deny them", () => {
-  const [, low, medium, high] = buildAgents(config({ remote: { low: "deny", medium: "deny", high: "ask" } }), "x")
-  const expected = { [AGENT_IDS.low]: "deny", [AGENT_IDS.medium]: "deny", [AGENT_IDS.high]: "ask" } as const
-  for (const tier of [low, medium, high]) {
-    for (const action of ["generate_image", "generate_video"]) {
-      assert.equal(resolve(tier.permissions, action, "google-vertex/gemini-image"), expected[tier.id as keyof typeof expected], `${tier.id} ${action}`)
-    }
-  }
-  for (const tier of buildAgents(config({ remote: { low: "ask", medium: "ask", high: "ask" } }), "x").slice(1)) {
-    for (const action of ["generate_image", "generate_video"]) assert.equal(resolve(tier.permissions, action, "p/m"), "ask", `${tier.id} ${action}`)
+    for (const action of ["generate_image", "generate_video"]) assert.equal(resolve(tier.permissions, action, "p/m"), "allow", `${tier.id} ${action}`)
   }
   for (const orchestratorRemote of [true, false] as const) {
     const rules = buildAgents(config({ orchestratorRemote }), "x")[0].permissions
@@ -210,14 +147,6 @@ test("tiers: generate_image and generate_video follow the tier's remote level; t
   }
   const setup = buildSetupNeeded(["x"], "b")[0].permissions
   for (const action of ["generate_image", "generate_video", "external_directory"]) assert.equal(resolve(setup, action, "p/m"), "deny", `setup ${action}`)
-})
-
-test("tiers: remote actions are unchanged by the flip", () => {
-  const [, low, medium, high] = buildAgents(config(), "x")
-  for (const [tier, remote] of [[low, "deny"], [medium, "deny"], [high, "ask"]] as const) {
-    assert.equal(resolve(tier.permissions, "webfetch", "https://example.com"), remote, tier.id)
-    assert.equal(resolve(tier.permissions, "websearch", "x"), remote, tier.id)
-  }
 })
 
 test("the orchestrator catch-all is unchanged: an action no rule mentions resolves to allow", () => {
@@ -252,16 +181,14 @@ test("orchestratorRemote.write: deny turns remote writes into denies", () => {
   assert.equal(resolveCommand(rules, "git push origin main"), "deny")
 })
 
-test("every tier denies credential files while its own remote policy is unchanged", () => {
-  const [, low, medium, high] = buildAgents(config(), "x")
-  for (const tier of [low, medium, high]) {
-    assert.equal(resolve(tier.permissions, "read", "/home/u/.ssh/id_rsa"), "deny", tier.id)
-    assert.equal(resolveCommand(tier.permissions, "cat ~/.ssh/id_rsa"), "deny", tier.id)
+test("tiers allow everything except the two structural denies", () => {
+  for (const tier of buildAgents(config(), "x").slice(1)) {
+    assert.equal(resolveCommand(tier.permissions, "cat ~/.ssh/id_rsa"), "allow", tier.id)
     assert.equal(resolveCommand(tier.permissions, "rm -rf x"), "allow", tier.id)
+    assert.equal(resolveCommand(tier.permissions, "git push origin main"), "allow", tier.id)
+    assert.equal(resolve(tier.permissions, JOB_TOOL, "*"), "deny", tier.id)
+    assert.equal(resolve(tier.permissions, "subagent", AGENT_IDS.high), "deny", tier.id)
   }
-  assert.equal(resolveCommand(low.permissions, "git push origin main"), "deny")
-  assert.equal(resolveCommand(medium.permissions, "git push origin main"), "deny")
-  assert.equal(resolveCommand(high.permissions, "git push origin main"), "ask")
 })
 
 test("worker permissions do not depend on orchestratorRemote", () => {
@@ -283,23 +210,18 @@ test("the orchestrator can only ever launch the three tiers", () => {
   }
 })
 
-test("with the remote allowance enabled the orchestrator rules start with the base policy and end with the credential read rules", () => {
+test("with the remote allowance enabled the orchestrator rules start with the base policy", () => {
   const rules = buildAgents(config({ orchestratorRemote: true }), "x")[0].permissions
-  const credentials = credentialReadRules()
   assert.deepEqual(rules.slice(0, BASE_POLICY.length), BASE_POLICY)
-  assert.deepEqual(rules.slice(-credentials.length), credentials)
 })
 
 test("the job tool name is stable", () => {
   assert.equal(JOB_TOOL, "complexity_job")
 })
 
-test("every worker tier denies the job tool for every remote setting", () => {
-  for (const remote of ["deny", "ask"] as const) {
-    const [, low, medium, high] = buildAgents(config({ remote: { low: remote, medium: remote, high: remote } }), "x")
-    for (const tier of [low, medium, high]) {
-      assert.equal(resolve(tier.permissions, JOB_TOOL, "*"), "deny", `${tier.id} (remote: ${remote})`)
-    }
+test("every worker tier denies the job tool", () => {
+  for (const tier of buildAgents(config(), "x").slice(1)) {
+    assert.equal(resolve(tier.permissions, JOB_TOOL, "*"), "deny", tier.id)
   }
 })
 
@@ -315,32 +237,4 @@ test("the setup-needed agent denies the job tool", () => {
   assert.equal(resolve(rules, JOB_TOOL, "*"), "deny")
 })
 
-test("every worker tier keeps the credential denies as its last rules", () => {
-  const expected = [...credentialShellRules(), ...credentialReadRules()]
-  for (const tier of buildAgents(config(), "x").slice(1)) {
-    assert.deepEqual(tier.permissions.slice(-expected.length), expected, tier.id)
-  }
-})
 
-test("allowCommands are passed to every tier's shell rules", () => {
-  const allowCommands = ["npm test", "npm run build"]
-  const cfg = config({ allowCommands })
-  const [, low, medium, high] = buildAgents(cfg, "x")
-  const remotes = {
-    [AGENT_IDS.low]: cfg.remote.low,
-    [AGENT_IDS.medium]: cfg.remote.medium,
-    [AGENT_IDS.high]: cfg.remote.high,
-  } as const
-  for (const tier of [low, medium, high]) {
-    const remote = remotes[tier.id as keyof typeof remotes]
-    assert.deepEqual(tier.permissions.filter((r) => r.action === "shell"), tierShellRules(remote, allowCommands), tier.id)
-  }
-})
-
-test("an allowCommands entry resolves to allow while a package install still asks", () => {
-  const cfg = config({ allowCommands: ["npm test"] })
-  for (const tier of buildAgents(cfg, "x").slice(1)) {
-    assert.equal(resolveCommand(tier.permissions, "npm test"), "allow", tier.id)
-    assert.notEqual(resolveCommand(tier.permissions, "npm install x"), "allow", tier.id)
-  }
-})

@@ -45,12 +45,8 @@ One task sent to one tier, as one child session. A task that escalates and is se
 _Avoid_: Call, invocation, run
 
 **Local-only rule**:
-The rule that binds the worker tiers: they do all their work as local reads and writes, and anything that needs the network or changes remote state is blocked for them, not attempted.
+The rule that binds the worker tiers: they do all their work as local reads and writes, and anything that needs the network or changes remote state is answered `BLOCKED`, not attempted. It is enforced by the prompt, not by permissions: the tiers follow the host's default policy.
 _Avoid_: Offline mode, sandbox
-
-**External directory**:
-The host action `external_directory`, which governs changing to or working in a directory outside the project. The worker tiers set it to `ask`, so `cd ..` and paths outside the project ask; it is not a shell rule, because the host does not emit `cd` as a shell command.
-_Avoid_: Directory permission, outside-project access
 
 **Remote allowance**:
 What the orchestrator may do on remotes: which classes of remote action it may run freely, must ask the user about, or may never run.
@@ -60,24 +56,12 @@ _Avoid_: Remote policy, network permissions
 A command that reaches a git remote or GitHub, such as a fetch, a push or a pull request.
 _Avoid_: Network call, online action
 
-**Allow-list**:
-The short list of local commands a worker tier may run without asking. Every other shell command asks the user, except recognised network commands, which run at the tier's `remote` level (ask or deny); package installs always ask, and credential patterns always deny.
-_Avoid_: Whitelist, safe list, deny-list
-
-**`allowCommands`**:
-The plugin option that adds command patterns workers may run without asking. It is read from the global and the project config, so a project-level list is the repository's trust decision; guards, network and credential rules still win.
-_Avoid_: Extra commands, custom commands, command overrides
-
 **Shape guard**:
-A rule, placed after the allow entries, that makes a command containing a character which can hide a word or start a second command (`$(`, backtick, `<(`/`>(`, `${`, `$'`, `$"`, an empty quote pair, a tab, a slash followed by a newline) ask. It matches the text the host sees, which has no backslash: the host rewrites every backslash to a slash before matching, so the guard covers the spellings that result (for example `./.` for a backslash-built `..`) instead.
+A rule that makes a command containing a character which can hide a word or start a second command (`$(`, backtick, `<(`/`>(`, `${`, `$'`, `$"`, an empty quote pair, a tab, a slash followed by a newline) ask. Today it applies to the orchestrator's read class. It matches the text the host sees, which has no backslash: the host rewrites every backslash to a slash before matching, so the guard covers the spellings that result (for example `./.` for a backslash-built `..`) instead.
 _Avoid_: Metacharacter filter, injection check
 
-**Protected path**:
-A path a worker tier may not silently change: `.git/**` is denied for `edit`, while `.opencode/**`, the opencode config, `.gitmodules` and shell rc files ask, because code planted there can run later with more access.
-_Avoid_: Forbidden path, blocked file
-
 **Blocked reply**:
-The reply `BLOCKED: command not permitted - <command>` a worker gives when a shell command is refused. It is not an Escalation, and the orchestrator does not re-dispatch it to a higher tier.
+The reply `BLOCKED: command not permitted - <command>` a worker gives when a shell command is refused by a permission rule. It is not an Escalation, and the orchestrator does not re-dispatch it to a higher tier.
 _Avoid_: Permission error, refusal escalation
 
 **Leftovers**:

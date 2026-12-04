@@ -1,17 +1,13 @@
 // Producers for the opt-in debug log. Every function here only BUILDS an allowlisted record; the sink does the
 // writing (and re-sanitizes). These builders must never carry prompts, file contents, credentials, command text
-// or permission resources: only ids, enums, counts, error KEYS/classes and (for shell asks) a sanitized program
-// name. Keeping the allowlist here means a future event shape cannot accidentally leak through.
+// or permission resources: only ids, enums, counts and error KEYS/classes. Keeping the allowlist here means a
+// future event shape cannot accidentally leak through.
 
 import type { Plugin } from "@opencode/plugin"
-import { tierOfAgent } from "../metrics/classify.ts"
 import type { NewTelemetryRecord, RecordSink } from "./types.ts"
 
 const MAX_OPTION_ERRORS = 20
 const ERROR_CLASS_LIMIT = 60
-
-/** A plain program name: at most 32 characters from this set, and no path separator. */
-const PROGRAM_PATTERN = /^[A-Za-z0-9._+-]{1,32}$/
 
 // ---- Small helpers ------------------------------------------------------------------------------------------
 
@@ -101,34 +97,12 @@ export interface PermissionAskedInput {
   readonly agent?: string
   readonly action: string
   readonly effect: "allow" | "deny" | "ask"
-  /** The event's resources. For `shell` this is the command text; only its first word is ever kept. */
-  readonly resources?: readonly string[]
 }
 
 /**
- * Reduces the command text (the first resource) to a bare program name.
- *
- * Only the FIRST word is looked at and the rest is dropped immediately, so arguments, flags or secrets in the
- * command can never reach the record. Path-qualified programs (`/usr/bin/gh`), env-assignment prefixes
- * (`FOO=1 cmd`) and anything else that is not a plain name are reported as the literal `other`.
- */
-function programOf(resources: readonly string[] | undefined): string {
-  if (resources === undefined || resources.length === 0) return "other"
-  const command = resources[0]
-  if (typeof command !== "string") return "other"
-  const first = command.trimStart().split(/\s+/)[0]
-  if (first === undefined || first === "") return "other"
-  if (first.includes("/") || first.includes("\\")) return "other"
-  return PROGRAM_PATTERN.test(first) ? first : "other"
-}
-
-/**
- * Builds a `permission` record. The action class is recorded, never the resources; for `shell` asks the first
- * word of the command (`program`) and the tier (when derivable from the agent) are added.
+ * Builds a `permission` record. The action class is recorded, never the resources or command text.
  */
 export function fromPermissionAsked(ev: PermissionAskedInput): NewTelemetryRecord {
-  const shell = ev.action === "shell"
-  const tier = shell ? tierOfAgent(ev.agent) : undefined
   return {
     kind: "permission",
     sessionID: ev.sessionID,
@@ -136,8 +110,6 @@ export function fromPermissionAsked(ev: PermissionAskedInput): NewTelemetryRecor
     action: ev.action,
     ruleClass: builtinRuleClass(ev.action),
     effect: ev.effect,
-    ...(shell ? { program: programOf(ev.resources) } : {}),
-    ...(tier !== undefined ? { tier } : {}),
   }
 }
 
@@ -204,13 +176,11 @@ function recordFor(type: WatchedType, data: unknown): NewTelemetryRecord | undef
       const action = record.action
       if (typeof action !== "string") return undefined
       const agent = typeof record.agent === "string" ? record.agent : undefined
-      const resources = Array.isArray(record.resources) ? (record.resources as readonly string[]) : undefined
       return fromPermissionAsked({
         sessionID,
         ...(agent !== undefined ? { agent } : {}),
         action,
         effect: "ask",
-        ...(resources !== undefined ? { resources } : {}),
       })
     }
     case "session.step.failed":

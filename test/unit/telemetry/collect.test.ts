@@ -191,78 +191,21 @@ test("fromPermissionAsked never records resources", () => {
   assert.ok(!JSON.stringify(record).includes("SECRET-RESOURCE"))
 })
 
-test("a shell ask stores only the first word of the command as program", () => {
+test("a shell ask records no program, tier or command text", () => {
   const record = fromPermissionAsked({
     sessionID: "s",
+    agent: "complexity-low",
     action: "shell",
     effect: "ask",
-    resources: ["npm install --token=SECRETMARKER"],
-  })
+    resources: ["npm install SECRET"],
+  } as Parameters<typeof fromPermissionAsked>[0])
   assert.equal(record.kind, "permission")
   if (record.kind !== "permission") return
-  assert.equal(record.program, "npm")
+  assert.ok(!("program" in record))
+  assert.ok(!("tier" in record))
   const serialized = JSON.stringify(record)
-  for (const marker of ["SECRETMARKER", "install", "--token"]) {
+  for (const marker of ["npm", "install", "SECRET", "program", "tier"]) {
     assert.ok(!serialized.includes(marker), `must not store ${marker}: ${serialized}`)
-  }
-})
-
-test("a shell ask normalises a program that is not a plain name to other", () => {
-  const cases: Array<[string, string]> = [
-    ["/usr/bin/curl x", "other"],
-    ["FOO=bar ls", "other"],
-    ["we/ird arg", "other"],
-    ["a".repeat(33), "other"],
-    ["a;b c", "other"],
-    ["", "other"],
-    ["   ", "other"],
-  ]
-  for (const [command, expected] of cases) {
-    const record = fromPermissionAsked({ sessionID: "s", action: "shell", effect: "ask", resources: [command] })
-    assert.equal(record.kind, "permission")
-    if (record.kind !== "permission") return
-    assert.equal(record.program, expected, `command ${JSON.stringify(command)}`)
-  }
-})
-
-test("a shell ask with no command stores other", () => {
-  const record = fromPermissionAsked({ sessionID: "s", action: "shell", effect: "ask" })
-  assert.equal(record.kind, "permission")
-  if (record.kind !== "permission") return
-  assert.equal(record.program, "other")
-})
-
-test("non-shell actions carry neither program nor tier", () => {
-  for (const action of ["read", "edit", "webfetch", "websearch", "subagent", "complexity_job", "other"]) {
-    const record = fromPermissionAsked({ sessionID: "s", agent: "complexity-high", action, effect: "ask", resources: ["npm install"] })
-    assert.equal(record.kind, "permission")
-    if (record.kind !== "permission") return
-    assert.ok(!("program" in record), `${action} must not have program`)
-    assert.ok(!("tier" in record), `${action} must not have tier`)
-  }
-})
-
-test("a shell ask derives the tier from the agent when known", () => {
-  const mapping: Array<[string, "low" | "medium" | "high"]> = [
-    ["complexity-low", "low"],
-    ["complexity-medium", "medium"],
-    ["complexity-high", "high"],
-    ["tier-low", "low"],
-  ]
-  for (const [agent, tier] of mapping) {
-    const record = fromPermissionAsked({ sessionID: "s", agent, action: "shell", effect: "ask", resources: ["npm test"] })
-    assert.equal(record.kind, "permission")
-    if (record.kind !== "permission") return
-    assert.equal(record.tier, tier, `agent ${agent}`)
-  }
-})
-
-test("a shell ask omits the tier when the agent is absent or not a worker", () => {
-  for (const agent of [undefined, "build", "complexity-bogus"]) {
-    const record = fromPermissionAsked({ sessionID: "s", agent, action: "shell", effect: "ask", resources: ["npm test"] })
-    assert.equal(record.kind, "permission")
-    if (record.kind !== "permission") return
-    assert.ok(!("tier" in record), `agent ${String(agent)} must not have tier`)
   }
 })
 
@@ -566,7 +509,7 @@ test("markers in every field of every record kind, and unlisted fields, never re
       unknownModels: [],
       rules: { low: 1, medium: 2, high: 3 },
     }),
-    // A valid first word survives as `program`, but the arguments (and anything after) are dropped.
+    // The command text (in `resources`) and any extra fields are dropped; the record carries only the class.
     fromPermissionAsked({
       sessionID: "s",
       agent: "complexity-low",
@@ -575,7 +518,7 @@ test("markers in every field of every record kind, and unlisted fields, never re
       ...(unlisted as object),
       resources: ["npm install --token=SECRET-COMMAND-ARGS"],
     } as Parameters<typeof fromPermissionAsked>[0]),
-    // A first word that is not a plain program name is normalised away, marker and all.
+    // A marker inside the command text never reaches the record, however it is shaped.
     fromPermissionAsked({
       sessionID: "s",
       agent: "complexity-high",

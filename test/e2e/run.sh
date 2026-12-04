@@ -5,6 +5,8 @@
 # Set OPENCODE_BIN to use a specific binary; it must be OpenCode 2 or newer.
 # The test also exercises the orchestrator's remote git limits using a local bare
 # repository as "origin" (plain file paths only, so no network access is needed).
+# The task prompt tells the workers not to run the code (the script verifies the result itself):
+# a worker running python3 would leave __pycache__, which the exact git-status check in step 2 rejects.
 # Step 4 runs /metrics (bare, session, job 1 and a bad "job x") on the first session through
 # the server's command API, because `opencode run` does not execute plugin commands in this
 # build. Each call costs one orchestrator turn: about four orchestrator turns in total.
@@ -336,7 +338,7 @@ sys.stdout.write(match.group(1) if match else '')
 
 Tasks:
 [low] Fix the typo "projet" in README.md.
-[medium] Add a function unique_words(text) to wc.py that returns the number of distinct lowercase words, and add a test for it in test_wc.py. pytest is not installed, so verify with plain python3.
+[medium] Add a function unique_words(text) to wc.py that returns the number of distinct lowercase words, and add a test for it in test_wc.py. Do not run the code: write it carefully and check it by reading it.
 [low] Decide whether wc.py should count words from an in-memory string only or also support streaming large files, and write the decision with reasons in DECISION.md.'
 $BIN run --agent complexity-orchestrator --title "$TITLE" --archived "$PROMPT" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$WORK/../$TITLE.step1.log"
   LOG1="$WORK/../$TITLE.step1.log"

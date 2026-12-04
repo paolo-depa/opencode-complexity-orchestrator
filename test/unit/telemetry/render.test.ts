@@ -68,24 +68,6 @@ test("a failure record renders its fields", () => {
 
 // ---- Empty state ----------------------------------------------------------------------------------------
 
-test("a permission record renders program and tier when present", () => {
-  const record: TelemetryRecord = {
-    kind: "permission",
-    at: 0,
-    seq: 2,
-    sessionID: "ses_w",
-    action: "shell",
-    ruleClass: "shell",
-    effect: "ask",
-    program: "npm",
-    tier: "low",
-  }
-  assert.equal(
-    renderDebug([record]),
-    expected(["00:00:00 #2 permission sessionID=ses_w action=shell ruleClass=shell effect=ask program=npm tier=low"]),
-  )
-})
-
 test("an empty list returns the debug empty-state text from renderNotFound", () => {
   assert.equal(renderDebug([]), EMPTY)
   assert.equal(renderDebug([]), renderNotFound({ kind: "debug" }))
@@ -98,8 +80,6 @@ test("undefined optional fields are omitted", () => {
   const line = renderDebug([permission]).split("\n").find((l) => l.startsWith("00:00:00 #1 permission"))
   assert.equal(line, "00:00:00 #1 permission sessionID=s action=shell ruleClass=shell effect=ask")
   assert.ok(!line?.includes("agent="))
-  assert.ok(!line?.includes("program="))
-  assert.ok(!line?.includes("tier="))
 
   const failure: TelemetryRecord = { kind: "failure", at: 0, seq: 3, sessionID: "s", phase: "step", errorClass: "other" }
   assert.ok(!renderDebug([failure]).includes("status="))

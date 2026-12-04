@@ -25,17 +25,14 @@ test("valid options apply defaults", () => {
   assert.ok(result.ok)
   if (!result.ok) return
   assert.equal(formatModel(result.config.orchestratorModel), "acme/strong#max")
-  assert.deepEqual(result.config.remote, { low: "deny", medium: "deny", high: "ask" })
   assert.deepEqual(result.config.overrides, {})
 })
 
-test("explicit orchestratorModel, remote and overrides are honoured", () => {
-  const result = parseOptions({ ...good, orchestratorModel: "acme/orch", remote: { high: "deny" }, overrides: { low: "  be terse  ", medium: "  " } })
+test("explicit orchestratorModel and overrides are honoured", () => {
+  const result = parseOptions({ ...good, orchestratorModel: "acme/orch", overrides: { low: "  be terse  ", medium: "  " } })
   assert.ok(result.ok)
   if (!result.ok) return
   assert.equal(formatModel(result.config.orchestratorModel), "acme/orch")
-  assert.equal(result.config.remote.high, "deny")
-  assert.equal(result.config.remote.low, "deny")
   assert.deepEqual(result.config.overrides, { low: "be terse" })
 })
 
@@ -50,17 +47,11 @@ test("missing options fail closed with every problem listed", () => {
   assert.deepEqual(result.errors, ["missing models.medium", "missing models.high"])
 })
 
-test("remote can never be allow", () => {
-  const result = parseOptions({ ...good, remote: { low: "allow" } })
-  assert.ok(!result.ok)
-  if (!result.ok) assert.match(result.errors[0], /never "allow"/)
-})
-
 test("unknown keys are reported (typos must not pass silently)", () => {
-  const result = parseOptions({ ...good, model: "x", models: { ...good.models, huge: "acme/x" }, remote: { tiny: "deny" } })
+  const result = parseOptions({ ...good, model: "x", models: { ...good.models, huge: "acme/x" } })
   assert.ok(!result.ok)
   if (result.ok) return
-  assert.equal(result.errors.length, 3)
+  assert.equal(result.errors.length, 2)
   assert.ok(result.errors.some((error) => error.includes('unknown option "model"')))
 })
 
@@ -251,12 +242,12 @@ test("telemetry rejects string, number, array and null values", () => {
 })
 
 test("telemetry errors aggregate with errors from other options", () => {
-  const result = parseOptions({ ...good, remote: { low: "allow" }, telemetry: { replies: "yes" } })
+  const result = parseOptions({ ...good, bogus: true, telemetry: { replies: "yes" } })
   assert.ok(!result.ok)
   if (result.ok) return
   assert.equal(result.errors.length, 2)
   assert.ok(result.errors.some((error) => error.includes("telemetry.replies")))
-  assert.ok(result.errors.some((error) => error.includes("remote.low")))
+  assert.ok(result.errors.some((error) => error.includes('unknown option "bogus"')))
 })
 
 test("telemetry is listed among the valid options", () => {
@@ -266,111 +257,12 @@ test("telemetry is listed among the valid options", () => {
 })
 
 test("orchestratorRemote errors aggregate with errors from other options", () => {
-  const result = parseOptions({ ...good, remote: { low: "allow" }, orchestratorRemote: { write: "allow" } })
+  const result = parseOptions({ ...good, bogus: true, orchestratorRemote: { write: "allow" } })
   assert.ok(!result.ok)
   if (result.ok) return
   assert.equal(result.errors.length, 2)
   assert.ok(result.errors.some((error) => error.includes("orchestratorRemote.write")))
-  assert.ok(result.errors.some((error) => error.includes("remote.low")))
-})
-
-test("allowCommands defaults to an empty list", () => {
-  const result = parseOptions(good)
-  assert.ok(result.ok)
-  if (result.ok) assert.deepEqual(result.config.allowCommands, [])
-})
-
-test("allowCommands entries are trimmed and stored", () => {
-  const result = parseOptions({ ...good, allowCommands: ["  npm test  ", " npm run build "] })
-  assert.ok(result.ok)
-  if (result.ok) assert.deepEqual(result.config.allowCommands, ["npm test", "npm run build"])
-})
-
-test("allowCommands rejects a non-array", () => {
-  for (const value of ["npm test", 3, null, {}, true]) {
-    const result = parseOptions({ ...good, allowCommands: value })
-    assert.ok(!result.ok, `expected failure for ${String(value)}`)
-    if (!result.ok) assert.match(result.errors[0], /allowCommands must be an array/)
-  }
-})
-
-test("allowCommands rejects non-string entries", () => {
-  for (const entry of [3, null, {}, true, []]) {
-    const result = parseOptions({ ...good, allowCommands: ["npm test", entry] })
-    assert.ok(!result.ok, `expected failure for ${JSON.stringify(entry)}`)
-    if (!result.ok) assert.match(result.errors[0], /allowCommands\[1\]/)
-  }
-})
-
-test("allowCommands rejects empty entries", () => {
-  for (const entry of ["", "   "]) {
-    const result = parseOptions({ ...good, allowCommands: [entry] })
-    assert.ok(!result.ok, `expected failure for "${entry}"`)
-    if (!result.ok) assert.match(result.errors[0], /allowCommands\[0\]/)
-  }
-})
-
-test("allowCommands rejects control characters", () => {
-  for (const entry of ["npm\t test", "npm \u0001 test", "npm \u007f test", "\tnpm test"]) {
-    const result = parseOptions({ ...good, allowCommands: [entry] })
-    assert.ok(!result.ok, `expected failure for ${JSON.stringify(entry)}`)
-    if (!result.ok) assert.match(result.errors[0], /allowCommands\[0\].*control/)
-  }
-})
-
-test("allowCommands rejects newlines", () => {
-  for (const entry of ["npm test\nrm -rf x", "npm test\rrm -rf x"]) {
-    const result = parseOptions({ ...good, allowCommands: [entry] })
-    assert.ok(!result.ok, `expected failure for ${JSON.stringify(entry)}`)
-    if (!result.ok) assert.match(result.errors[0], /allowCommands\[0\]/)
-  }
-})
-
-test("allowCommands rejects entries starting with a wildcard", () => {
-  for (const entry of ["*", "? foo", "*foo"]) {
-    const result = parseOptions({ ...good, allowCommands: [entry] })
-    assert.ok(!result.ok, `expected failure for "${entry}"`)
-    if (!result.ok) assert.match(result.errors[0], /allowCommands\[0\]/)
-  }
-})
-
-test("allowCommands rejects a shell, interpreter or launcher as the first word", () => {
-  const entries = [
-    "bash -c x", "/bin/bash x", "sh -c x", "zsh -c x", "dash -c x", "fish -c x",
-    "env X=1 foo", "/usr/bin/env X=1 foo", "xargs ls", "eval x", "exec x", "sudo x",
-    "su user", "nohup x", "time x", "python x", "/usr/bin/python3 x", "node x",
-    "deno x", "bun x", "perl x", "ruby x", "php x", "lua x",
-  ]
-  for (const entry of entries) {
-    const result = parseOptions({ ...good, allowCommands: [entry] })
-    assert.ok(!result.ok, `expected failure for "${entry}"`)
-    if (!result.ok) assert.match(result.errors[0], /allowCommands\[0\]/)
-  }
-})
-
-test("allowCommands rejects more than 50 entries", () => {
-  const fifty = Array.from({ length: 50 }, (_, index) => `echo ${index}`)
-  const ok = parseOptions({ ...good, allowCommands: fifty })
-  assert.ok(ok.ok)
-
-  const result = parseOptions({ ...good, allowCommands: [...fifty, "echo 50"] })
-  assert.ok(!result.ok)
-  if (!result.ok) assert.match(result.errors[0], /allowCommands must have at most 50 entries/)
-})
-
-test("allowCommands rejects entries longer than 200 characters", () => {
-  const result = parseOptions({ ...good, allowCommands: ["npm " + "a".repeat(200)] })
-  assert.ok(!result.ok)
-  if (!result.ok) assert.match(result.errors[0], /allowCommands\[0\].*200/)
-})
-
-test("allowCommands errors aggregate with errors from other options", () => {
-  const result = parseOptions({ ...good, remote: { low: "allow" }, allowCommands: ["bash -c x"] })
-  assert.ok(!result.ok)
-  if (result.ok) return
-  assert.equal(result.errors.length, 2)
-  assert.ok(result.errors.some((error) => error.includes("allowCommands[0]")))
-  assert.ok(result.errors.some((error) => error.includes("remote.low")))
+  assert.ok(result.errors.some((error) => error.includes('unknown option "bogus"')))
 })
 
 // ---- Control and formatting characters -------------------------------------------------------------------
@@ -425,12 +317,3 @@ test("extraCommands reject control and formatting characters without echoing the
   }
 })
 
-test("allowCommands reject control and formatting characters without echoing them", () => {
-  for (const char of ["\u001b", "\u0007", "\u007f", "\u0085", "\u202e", "\u200b"]) {
-    const result = parseOptions({ ...good, allowCommands: [`npm test ${char}`] })
-    assert.ok(!result.ok, `expected failure for ${JSON.stringify(char)}`)
-    if (result.ok) continue
-    assert.match(result.errors[0], /allowCommands\[0\].*control/)
-    assert.ok(!result.errors[0].includes(char))
-  }
-})

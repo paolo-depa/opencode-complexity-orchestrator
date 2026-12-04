@@ -126,7 +126,7 @@ import { SHAPE_FRAGMENTS, shapeGuards, slashVariants } from "./shellShape.ts"
  *    named `show`, `get-url` or a branch named `config` denies in the `git * ...` rules.
  *  - `gh api` with the text "delete" in any case anywhere (even in a body) denies.
  *  - Credential file names match anywhere in the text: `*.ssh*`, `*.netrc*`, `*id_rsa*` ... also
- *    deny harmless mentions (and apply to every agent that adds credentialShellRules()).
+ *    deny harmless mentions (and apply to the orchestrator, which adds credentialShellRules()).
  */
 
 type Effect = Rule["effect"]
@@ -325,7 +325,7 @@ const CREDENTIAL_FILES = [
 /** Private key file names, wherever a copy lives. */
 const KEY_FILES = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]
 
-/** (a) For every agent: deny any command text that mentions a credential file. */
+/** (a) For the orchestrator: deny any command text that mentions a credential file. */
 export function credentialShellRules(): Rule[] {
   // Plus the spelling with one slash inside the name: the host sees a backslash as a slash, so a
   // name with one backslash in it reaches the pattern with a slash while bash opens the real file.
@@ -334,7 +334,7 @@ export function credentialShellRules(): Rule[] {
 }
 
 /**
- * For every agent: deny reading the same files with the read tool. Leading-`*` patterns because
+ * For the orchestrator: deny reading the same files with the read tool. Leading-`*` patterns because
  * `~` may not be expanded for plugin-registered agents. `.ssh` covers everything under it.
  */
 export function credentialReadRules(): Rule[] {

@@ -1,8 +1,8 @@
 // The opt-in debug log: a capped ring of small, allowlisted records kept in the plugin's own storage.
 //
 // Privacy is the point. Every record is rebuilt from an explicit per-kind allowlist, so only ids, enums,
-// counts, error keys and classes (plus, for shell permission asks, a sanitized first-word program name) ever
-// reach storage - never prompts, file contents, credentials, command arguments or the full command text.
+// counts, error keys and classes ever reach storage - never prompts, file contents, credentials, command
+// arguments or the full command text.
 // Unknown fields on the way in are dropped, every string is truncated, and numbers must be finite.
 //
 // Storage layout: one entry per record, key `telemetry:<seq zero-padded to 10 digits>`; a meta entry
@@ -22,9 +22,6 @@ const SCAN_PAGE_LIMIT = 100
 const STRING_LIMIT = 200
 const LIST_ITEMS = 20
 const LIST_STRING_LIMIT = 120
-/** Mirrors the producer's program rule: re-validated so a hostile or stale value cannot widen it. */
-const PROGRAM_PATTERN = /^[A-Za-z0-9._+-]{1,32}$/
-const TIERS: readonly string[] = ["low", "medium", "high"]
 
 type StoredObject = { [key: string]: StoredValue }
 
@@ -89,20 +86,6 @@ function asRules(value: unknown): StoredObject | undefined {
   return rules
 }
 
-/**
- * A shell `program`: kept only when it already matches the plain-name rule, otherwise normalised to `other`.
- * An absent value is dropped (undefined) rather than turned into `other`.
- */
-function asProgram(value: unknown): string | undefined {
-  if (value === undefined) return undefined
-  if (typeof value === "string" && PROGRAM_PATTERN.test(value)) return value
-  return "other"
-}
-
-function asTier(value: unknown): string | undefined {
-  return typeof value === "string" && TIERS.includes(value) ? value : undefined
-}
-
 // ---- Per-kind allowlists ------------------------------------------------------------------------------------
 
 function sanitizeSetup(source: { [key: string]: unknown }): StoredObject {
@@ -134,13 +117,6 @@ function sanitizePermission(source: { [key: string]: unknown }): StoredObject {
   if (ruleClass !== undefined) value.ruleClass = ruleClass
   const effect = asString(source.effect)
   if (effect !== undefined) value.effect = effect
-  // The shell-only fields are re-validated here and never stored for any other action.
-  if (action === "shell") {
-    const program = asProgram(source.program)
-    if (program !== undefined) value.program = program
-    const tier = asTier(source.tier)
-    if (tier !== undefined) value.tier = tier
-  }
   return value
 }
 
@@ -192,22 +168,13 @@ function isMeta(value: StoredValue | undefined): value is Meta {
 }
 
 /**
- * Re-validates the shell-only fields of a stored permission record on read, so a value seeded or written by an
- * older build (or tampered storage) cannot resurface unvalidated. Other fields are left untouched.
+ * Drops the removed `program` and `tier` keys from a stored permission record on read, so a value seeded or
+ * written by an older build (or tampered storage) cannot resurface. Other fields are left untouched.
  */
 function cleanStoredPermission(source: { [key: string]: StoredValue }): { [key: string]: StoredValue } {
   const copy = { ...source }
-  if (copy.action === "shell") {
-    if (copy.program !== undefined) {
-      const program = asProgram(copy.program)
-      if (program === undefined) delete copy.program
-      else copy.program = program
-    }
-    if (copy.tier !== undefined && asTier(copy.tier) === undefined) delete copy.tier
-  } else {
-    delete copy.program
-    delete copy.tier
-  }
+  delete copy.program
+  delete copy.tier
   return copy
 }
 

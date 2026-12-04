@@ -3,8 +3,6 @@ import { printable } from "./text.ts"
 export const COMPLEXITIES = ["low", "medium", "high"] as const
 export type Complexity = (typeof COMPLEXITIES)[number]
 
-export type Remote = "deny" | "ask"
-
 export type RemoteLevel = "allow" | "ask" | "deny"
 
 export interface OrchestratorRemote {
@@ -24,18 +22,14 @@ export interface ModelRef {
 export interface Config {
   models: Record<Complexity, ModelRef>
   orchestratorModel: ModelRef
-  remote: Record<Complexity, Remote>
   overrides: Partial<Record<Complexity, string>>
   orchestratorRemote: OrchestratorRemote | false
-  allowCommands: string[]
   telemetry: boolean
 }
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] }
 
-const OPTION_KEYS = ["models", "orchestratorModel", "remote", "overrides", "orchestratorRemote", "allowCommands", "telemetry"]
-
-const DEFAULT_REMOTE: Record<Complexity, Remote> = { low: "deny", medium: "deny", high: "ask" }
+const OPTION_KEYS = ["models", "orchestratorModel", "overrides", "orchestratorRemote", "telemetry"]
 
 const ORCHESTRATOR_REMOTE_KEYS = ["read", "write", "git", "github", "extraCommands"]
 
@@ -75,38 +69,6 @@ function checkExtraCommand(value: unknown): { command: string } | { error: strin
     return { error: `must start with a program name, not a wildcard (got "${trimmed}")` }
   }
   return { command: trimmed }
-}
-
-const MAX_ALLOW_COMMANDS = 50
-const MAX_ALLOW_COMMAND_LENGTH = 200
-
-/**
- * First words that are shells, interpreters or launchers: a single entry using any of them would
- * defeat the worker shell allow-list (the program runs whatever its arguments name).
- */
-const ALLOW_COMMAND_LAUNCHERS = new Set([
-  "bash", "sh", "zsh", "dash", "fish", "env", "xargs", "eval", "exec", "sudo", "su", "nohup", "time",
-  "python", "python3", "node", "deno", "bun", "perl", "ruby", "php", "lua",
-])
-
-function checkAllowCommand(value: unknown): { command: string } | { error: string } {
-  if (typeof value !== "string") return { error: "must be a non-empty string" }
-  for (const char of value) {
-    const code = char.charCodeAt(0)
-    if (code < 0x20 || code === 0x7f) return { error: "must not contain control characters (including tabs and newlines)" }
-  }
-  const checked = checkExtraCommand(value)
-  if ("error" in checked) return checked
-  const command = checked.command
-  if (command.length > MAX_ALLOW_COMMAND_LENGTH) {
-    return { error: `must be at most ${MAX_ALLOW_COMMAND_LENGTH} characters (got ${command.length})` }
-  }
-  const firstWord = command.split(/\s+/)[0] ?? ""
-  const program = firstWord.slice(firstWord.lastIndexOf("/") + 1)
-  if (ALLOW_COMMAND_LAUNCHERS.has(program)) {
-    return { error: `must start with a program that cannot run other programs, not a shell, interpreter or launcher ("${program}")` }
-  }
-  return { command }
 }
 
 export function parseModel(spec: unknown): ModelRef | string {
@@ -163,23 +125,6 @@ export function parseOptions(options: unknown): ParseResult {
     const parsed = parseModel(input.orchestratorModel)
     if (typeof parsed === "string") errors.push(`orchestratorModel: ${parsed}`)
     else orchestratorModel = parsed
-  }
-
-  const remote: Record<Complexity, Remote> = { ...DEFAULT_REMOTE }
-  if (input.remote !== undefined) {
-    if (!isRecord(input.remote)) {
-      errors.push("remote must be an object like { low: \"deny\", high: \"ask\" }")
-    } else {
-      for (const key of Object.keys(input.remote)) {
-        if (!(COMPLEXITIES as readonly string[]).includes(key)) {
-          errors.push(`remote.${key} is not a complexity (use low, medium, high)`)
-          continue
-        }
-        const value = input.remote[key]
-        if (value !== "deny" && value !== "ask") errors.push(`remote.${key} must be "deny" or "ask" (never "allow": the local-only rule is not optional)`)
-        else remote[key as Complexity] = value
-      }
-    }
   }
 
   const overrides: Partial<Record<Complexity, string>> = {}
@@ -260,23 +205,6 @@ export function parseOptions(options: unknown): ParseResult {
     }
   }
 
-  let allowCommands: string[] = []
-  if (input.allowCommands !== undefined) {
-    const value = input.allowCommands
-    if (!Array.isArray(value)) {
-      errors.push("allowCommands must be an array of command strings")
-    } else {
-      if (value.length > MAX_ALLOW_COMMANDS) {
-        errors.push(`allowCommands must have at most ${MAX_ALLOW_COMMANDS} entries (got ${value.length})`)
-      }
-      value.forEach((entry, index) => {
-        const checked = checkAllowCommand(entry)
-        if ("error" in checked) errors.push(`allowCommands[${index}] ${checked.error}`)
-        else allowCommands.push(checked.command)
-      })
-    }
-  }
-
   // `true` or any valid object turns the debug log on. The object form (`{ "replies": ... }`) is how the log
   // used to be enabled; `replies` is still accepted for compatibility but has no effect.
   let telemetry = false
@@ -300,7 +228,7 @@ export function parseOptions(options: unknown): ParseResult {
 
   if (errors.length > 0) return { ok: false, errors }
   const complete = models as Record<Complexity, ModelRef>
-  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, remote, overrides, orchestratorRemote, allowCommands, telemetry } }
+  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, overrides, orchestratorRemote, telemetry } }
 }
 
 export interface AvailableModel {

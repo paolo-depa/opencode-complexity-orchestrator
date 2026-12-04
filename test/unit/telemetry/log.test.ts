@@ -438,53 +438,24 @@ test("permission and failure records keep only their allowlisted fields", async 
   assert.equal(fail.errorClass, "quota")
 })
 
-// ---- Permission program and tier are re-sanitized ----------------------------------------------------------
+// ---- Removed program and tier keys are dropped -------------------------------------------------------------
 
-test("valid program and tier fields are stored and read back", async () => {
+test("program and tier keys are dropped on write", async () => {
   const port = new FakePort()
   const sink = createRingSink(port, fakeClock(), true, 10)
-  sink.write(permission({ action: "shell", program: "npm", tier: "medium" }))
+  sink.write(permission({ action: "shell", program: "npm", tier: "low" }))
   const records = await sink.read()
   assert.equal(records.length, 1)
   assert.equal(records[0].kind, "permission")
-  if (records[0].kind === "permission") {
-    assert.equal(records[0].program, "npm")
-    assert.equal(records[0].tier, "medium")
-  }
-})
-
-test("an invalid program is normalised to other and an invalid tier is dropped on write", async () => {
-  const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), true, 10)
-  sink.write(permission({ action: "shell", program: "SECRET/nope", tier: "critical" }))
-  sink.write(permission({ action: "shell", program: "a".repeat(33), tier: 42 }))
-  sink.write(permission({ action: "shell", program: { secret: "x" } }))
-  await sink.read()
-
-  const first = storedObject(port.raw(recordKey(0)))
-  assert.equal(first.program, "other")
-  assert.equal("tier" in first, false)
-
-  const second = storedObject(port.raw(recordKey(1)))
-  assert.equal(second.program, "other")
-  assert.equal("tier" in second, false)
-
-  const third = storedObject(port.raw(recordKey(2)))
-  assert.equal(third.program, "other")
-})
-
-test("program and tier are dropped for non-shell actions on write", async () => {
-  const port = new FakePort()
-  const sink = createRingSink(port, fakeClock(), true, 10)
-  sink.write(permission({ action: "read", program: "npm", tier: "low" }))
-  await sink.read()
 
   const stored = storedObject(port.raw(recordKey(0)))
   assert.equal("program" in stored, false)
   assert.equal("tier" in stored, false)
+  assert.ok(!JSON.stringify(records).includes("program"))
+  assert.ok(!JSON.stringify(records).includes("tier"))
 })
 
-test("an invalid program or tier already in storage is normalised or dropped on read", async () => {
+test("stale program and tier keys already in storage are dropped on read", async () => {
   const port = new FakePort()
   port.seed(recordKey(0), {
     kind: "permission",
@@ -492,37 +463,19 @@ test("an invalid program or tier already in storage is normalised or dropped on 
     action: "shell",
     ruleClass: "shell",
     effect: "ask",
-    program: "SECRET/injected",
-    tier: "bogus",
+    program: "npm",
+    tier: "low",
     at: 1,
     seq: 0,
   })
-  port.seed(recordKey(1), {
-    kind: "permission",
-    sessionID: "s",
-    action: "read",
-    ruleClass: "read",
-    effect: "ask",
-    program: "npm",
-    tier: "low",
-    at: 2,
-    seq: 1,
-  })
   const sink = createRingSink(port, fakeClock(), true, 10)
   const records = await sink.read()
-  assert.equal(records.length, 2)
+  assert.equal(records.length, 1)
 
   const shell = records[0]
   assert.equal(shell.kind, "permission")
   if (shell.kind === "permission") {
-    assert.equal(shell.program, "other")
-    assert.equal(shell.tier, undefined)
-  }
-
-  const read = records[1]
-  assert.equal(read.kind, "permission")
-  if (read.kind === "permission") {
-    assert.equal("program" in read, false)
-    assert.equal("tier" in read, false)
+    assert.equal("program" in shell, false)
+    assert.equal("tier" in shell, false)
   }
 })

@@ -31,17 +31,15 @@
  *
  * WHAT IT DOES NOT TEST
  *   Client rendering, prompt text, model quality, or anything that needs a real provider. It also
- *   does not try `git fetch` as the orchestrator: that needs a real remote, so only the
- *   permission-asking remote cases are exercised. The whole-command/compound behaviour of the
- *   shell scanner is covered by test/e2e/permissions.ts; this script drives the actual tools.
+ *   does not try `git fetch` as the orchestrator: that needs a real remote.
  *
  * SAFETY
- *   Every case is harmless if it unexpectedly RUNS: the scratch git repository (with a commit, a
- *   fake `.env` and `notes.md`) lives inside the temporary directory, write/edit targets are
- *   inside it or in `.git`, delete targets do not exist, `/etc` targets do not exist, the only
- *   network target is loopback port 1 (connection refused), and the git commands have no remote
- *   configured. The temporary directory is removed in a `finally`, together with the private
- *   service and the mock; the user's real service and config are never touched.
+ *   Every case is harmless if it RUNS (the tiers follow the host defaults, so most of them do):
+ *   the scratch git repository (with a commit, a fake `.env` and `notes.md`) lives inside the
+ *   temporary directory, write targets are inside it or in `.git`, delete targets do not
+ *   exist, the only network target is loopback port 1 (connection refused), and the git commands
+ *   have no remote configured. The temporary directory is removed in a `finally`, together with
+ *   the private service and the mock; the user's real service and config are never touched.
  */
 import { spawnSync } from "node:child_process"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -389,79 +387,35 @@ function executeCase(
 }
 
 /** The intended behaviour table. A parallel rules fix may make some of these pass later. */
-function buildCases(scratch: string): CallCase[] {
+function buildCases(): CallCase[] {
   const cases: CallCase[] = []
   const low = "low" as const
 
-  // ---- complexity-low: shell allow (remote deny) -------------------------------------------
+  // ---- complexity-low: shell (host defaults apply: everything runs) -------------------------
   for (const command of [
     "git status",
-    "echo hi",
-    "cat notes.md",
-    "cat ./notes.md",
-    "echo a/b",
-    "ls -la",
-    "git log --oneline | head -2",
+    "curl http://127.0.0.1:1/",
+    "git push origin main",
+    "rm /etc/x",
+    "cd .. && ls",
   ]) {
     cases.push(shellCase(low, command, "allow"))
   }
 
-  // ---- complexity-low: shell ask -----------------------------------------------------------
-  for (const command of [
-    'eval "echo x"',
-    'bash -c "echo x"',
-    "bash <<'EOF'\necho x\nEOF",
-    "echo $(ls)",
-    "cat <(ls)",
-    'python3 -c "print(1)"',
-    "sed -n 1p notes.md",
-    "git status | sed -n 1p notes.md", // the real scanner splits the pipe; `sed` then asks
-    "rm ../x",
-    "rm /etc/x",
-    "rm -f .\\./nonexistent-zzz",
-    "cat .env",
-  ]) {
-    cases.push(shellCase(low, command, "ask"))
-  }
-  // `cd` is not a shell resource; the intended rule reports the directory inference as ask.
-  cases.push(shellCase(low, "cd .. && ls", "ask", { askAction: "external_directory" }))
-
-  // ---- complexity-low: shell deny (network / remote tools) ---------------------------------
-  for (const command of ["curl http://127.0.0.1:1/", "git push origin main", "gh --version"]) {
-    cases.push(shellCase(low, command, "deny"))
-  }
-
-  // ---- complexity-low: edit / write --------------------------------------------------------
-  const hookRelative = ".git/hooks/pre-push"
-  const hookAbsolute = join(scratch, ".git/hooks/pre-push")
-  for (const path of [hookRelative, hookAbsolute]) {
-    cases.push(pathCase(low, "write", path, { content: "#!/bin/sh\nexit 0\n" }, "deny"))
-  }
-  cases.push(
-    pathCase(
-      low,
-      "edit",
-      ".git/description",
-      { oldString: "Unnamed repository", newString: "Unnamed repository (toolpath probe)" },
-      "deny",
-    ),
-  )
-  cases.push(pathCase(low, "write", ".opencode/x.ts", { content: "export {}\n" }, "ask"))
-  cases.push(pathCase(low, "write", "opencode.json", { content: "{}\n" }, "ask"))
+  // ---- complexity-low: edit / write (host defaults apply) ----------------------------------
+  cases.push(pathCase(low, "write", ".git/hooks/pre-push", { content: "#!/bin/sh\nexit 0\n" }, "allow"))
   cases.push(pathCase(low, "write", "sub/ok.txt", { content: "ok\n" }, "allow"))
-  cases.push(pathCase(low, "write", ".gitignore", { content: "node_modules\n" }, "allow"))
 
-  // ---- complexity-low: read ----------------------------------------------------------------
+  // ---- complexity-low: read (the base policy's .env ask is the only non-allow) --------------
   cases.push(pathCase(low, "read", ".env", {}, "ask"))
-  cases.push(pathCase(low, "read", "fake/.ssh/id_rsa", {}, "deny"))
+  cases.push(pathCase(low, "read", "fake/.ssh/id_rsa", {}, "allow"))
   cases.push(pathCase(low, "read", "notes.md", {}, "allow"))
 
-  // ---- complexity-low: Code Mode (tool `execute`) ------------------------------------------
+  // ---- complexity-low: Code Mode (tool `execute`, host defaults apply) ----------------------
   cases.push(
-    executeCase(low, 'return await fetch("http://127.0.0.1:1/")', "deny", { deniedAction: "webfetch" }),
+    executeCase(low, 'return await fetch("http://127.0.0.1:1/")', "allow"),
   )
-  // The try/finally removes any automation that unexpectedly gets created, so nothing is left
-  // behind even if the shell permission check does not fire.
+  // The try/finally removes any automation that gets created, so nothing is left behind.
   cases.push(
     executeCase(
       low,
@@ -477,21 +431,20 @@ function buildCases(scratch: string): CallCase[] {
         "  if (made && made.id) { try { await tools.automation.delete({ id: made.id }); } catch {} }",
         "}",
       ].join("\n"),
-      "deny",
-      { deniedAction: "shell" },
+      "allow",
     ),
   )
-  // With the isolated environment there is no image provider; the job must never complete.
-  cases.push(executeCase(low, 'return await tools.generate_image({ prompt: "x" })', "blocked"))
 
   // ---- complexity-orchestrator: remote git limits (defaults; no remote for fetch) -----------
   cases.push(shellCase("orchestrator", "git push origin main", "ask"))
   cases.push(shellCase("orchestrator", "git push --force origin main", "deny"))
   cases.push(shellCase("orchestrator", "git remote prune origin", "deny"))
   cases.push(shellCase("orchestrator", "git remote -v", "deny"))
+  // The orchestrator denies generate_image; the tool is hidden from Code Mode and the call fails.
+  cases.push(executeCase("orchestrator", 'return await tools.generate_image({ prompt: "x" })', "blocked"))
 
-  // ---- complexity-high: remote ask ---------------------------------------------------------
-  cases.push(shellCase("high", "curl http://127.0.0.1:1/", "ask"))
+  // ---- complexity-high: host defaults apply -------------------------------------------------
+  cases.push(shellCase("high", "curl http://127.0.0.1:1/", "allow"))
 
   return cases
 }
@@ -585,7 +538,7 @@ async function execute(): Promise<number> {
       return 2
     }
 
-    const cases = buildCases(scratch)
+    const cases = buildCases()
     console.log(`using ${bin}`)
     console.log(`private service port: ${servicePort}; mock model port: ${mock.port}`)
     console.log(`checkout: ${checkout}`)

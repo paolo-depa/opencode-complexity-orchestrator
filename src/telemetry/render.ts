@@ -51,8 +51,6 @@ function fieldPairs(record: TelemetryRecord): Array<readonly [string, string | n
       const pairs: Array<readonly [string, string | number]> = [["sessionID", record.sessionID]]
       if (record.agent !== undefined) pairs.push(["agent", record.agent])
       pairs.push(["action", record.action], ["ruleClass", record.ruleClass], ["effect", record.effect])
-      if (record.program !== undefined) pairs.push(["program", record.program])
-      if (record.tier !== undefined) pairs.push(["tier", record.tier])
       return pairs
     }
     case "failure": {
