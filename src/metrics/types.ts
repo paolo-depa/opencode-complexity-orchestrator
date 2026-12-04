@@ -239,11 +239,18 @@ export interface SessionReport {
 
 // ---- /metrics arguments -------------------------------------------------------------------------------------
 
-export type MetricsScope =
+/** The scopes that read job markers: `/metrics` and `/self-assessment` both take these. */
+export type ReportScope =
   | { readonly kind: "latest" }
   | { readonly kind: "job"; readonly job: number }
   | { readonly kind: "session"; readonly sessionID?: string }
-  | { readonly kind: "debug"; readonly job?: number }
+
+/** `/metrics` also has `debug [n]`: the last `limit` debug records. */
+export type MetricsScope = ReportScope | { readonly kind: "debug"; readonly limit?: number }
+
+export type ReportScopeParse =
+  | { readonly ok: true; readonly scope: ReportScope }
+  | { readonly ok: false; readonly message: string }
 
 export type ScopeParse =
   | { readonly ok: true; readonly scope: MetricsScope }

@@ -3,7 +3,8 @@ import assert from "node:assert/strict"
 import type { BackoffLevel } from "../../src/backoff.ts"
 import type { Config } from "../../src/config.ts"
 import { AGENT_IDS } from "../../src/permissions.ts"
-import { registerRetryHook, type RetryEvent, type RetryDecision, type RetryHookContext } from "../../src/retryHook.ts"
+import { registerRetryHook, type RetryEvent, type RetryHookContext } from "../../src/retryHook.ts"
+import type { RetryDecision } from "../../src/backoff.ts"
 
 // ---- Fakes --------------------------------------------------------------------------------------------------
 

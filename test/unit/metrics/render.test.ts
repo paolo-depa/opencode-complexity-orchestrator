@@ -397,6 +397,6 @@ test("renderNotFound covers every scope", () => {
   assert.equal(renderNotFound({ kind: "session", sessionID: "ses_x" }), "No jobs recorded for session ses_x.")
   assert.equal(renderNotFound({ kind: "session" }), latest)
   assert.equal(renderNotFound({ kind: "debug" }), "No debug records. Enable the telemetry option to collect them.")
-  assert.equal(renderNotFound({ kind: "debug", job: 3 }), "No debug records. Enable the telemetry option to collect them.")
+  assert.equal(renderNotFound({ kind: "debug", limit: 3 }), "No debug records. Enable the telemetry option to collect them.")
 })
 

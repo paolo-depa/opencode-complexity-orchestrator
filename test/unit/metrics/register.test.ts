@@ -6,7 +6,7 @@ import { registerMetrics, type RegisterOptions } from "../../../src/metrics/regi
 import type { StorageEntry, StoragePort, StoredValue } from "../../../src/metrics/types.ts"
 import type { RecordSink, TelemetryRecord } from "../../../src/telemetry/types.ts"
 import { JOB_TOOL } from "../../../src/permissions.ts"
-import { ASSESS_MARKER, assessmentRubric, METRICS_MARKER, metricsRelay } from "../../../src/prompts.ts"
+import { ASSESS_MARKER, assessmentRubric, METRICS_MARKER, metricsRelay } from "../../../src/metrics/messages.ts"
 
 type Context = Pick<Plugin.Context, "tool" | "command" | "session" | "model" | "storage" | "event">
 

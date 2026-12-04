@@ -1,17 +1,8 @@
 // Registers the OpenCode retry hook that applies the configured backoff policy to the worker tiers.
 // Pure decision logic lives in backoff.ts; this file only maps agents to tiers and assigns decisions.
-import { retryDecision } from "./backoff.ts"
+import { retryDecision, type RetryDecision, type RetryError } from "./backoff.ts"
 import type { Config } from "./config.ts"
 import { tierOfAgent } from "./tiers.ts"
-
-export interface RetryError {
-  readonly type: string
-  readonly message?: string
-  readonly status?: number
-  readonly retryAfterMs?: number
-}
-
-export type RetryDecision = { readonly retry: true; readonly delay: number } | { readonly retry: false }
 
 export interface RetryEvent {
   readonly sessionID: string

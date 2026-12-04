@@ -2,14 +2,13 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createJobs } from "../../../src/metrics/jobs.ts"
 import type { Jobs } from "../../../src/metrics/jobs.ts"
-import { createMetrics, parseAssessScope, parseScope } from "../../../src/metrics/service.ts"
+import { createMetrics } from "../../../src/metrics/service.ts"
 import type {
   ChildInfo,
   ChildRef,
   ModelKey,
   OrchestratorStep,
   Price,
-  ScopeParse,
   SessionSource,
   StepsRead,
   StorageEntry,
@@ -19,7 +18,6 @@ import type {
 } from "../../../src/metrics/types.ts"
 
 const SESSION = "ses_a"
-const USAGE = "Usage: /metrics | /metrics job <n> | /metrics session [id] | /metrics debug [n]"
 
 // ---- Fakes --------------------------------------------------------------------------------------------------
 
@@ -156,53 +154,6 @@ async function closedJob(
 
 const metrics = (f: Fixture, source: SessionSource, debug?: (limit: number) => Promise<string | undefined>) =>
   createMetrics(debug === undefined ? { jobs: f.jobs, source, clock: f.clock } : { jobs: f.jobs, source, clock: f.clock, debug })
-
-// ---- parseScope ---------------------------------------------------------------------------------------------
-
-test("parseScope accepts every documented form", () => {
-  const cases: ReadonlyArray<readonly [string, ScopeParse]> = [
-    ["", { ok: true, scope: { kind: "latest" } }],
-    ["   ", { ok: true, scope: { kind: "latest" } }],
-    ["/metrics", { ok: true, scope: { kind: "latest" } }],
-    ["/metrics   ", { ok: true, scope: { kind: "latest" } }],
-    ["job 3", { ok: true, scope: { kind: "job", job: 3 } }],
-    ["/metrics job 3", { ok: true, scope: { kind: "job", job: 3 } }],
-    ["JOB 4", { ok: true, scope: { kind: "job", job: 4 } }],
-    ["  /Metrics   job   5  ", { ok: true, scope: { kind: "job", job: 5 } }],
-    ["session", { ok: true, scope: { kind: "session" } }],
-    ["SESSION", { ok: true, scope: { kind: "session" } }],
-    ["session ses_abc", { ok: true, scope: { kind: "session", sessionID: "ses_abc" } }],
-    ["/metrics session ses_abc", { ok: true, scope: { kind: "session", sessionID: "ses_abc" } }],
-    ["debug", { ok: true, scope: { kind: "debug" } }],
-    ["debug 5", { ok: true, scope: { kind: "debug", job: 5 } }],
-    ["/metrics debug 7", { ok: true, scope: { kind: "debug", job: 7 } }],
-  ]
-  for (const [input, expected] of cases) {
-    assert.deepEqual(parseScope(input), expected, `input: ${JSON.stringify(input)}`)
-  }
-})
-
-test("parseScope rejects bad input with the exact usage message", () => {
-  const bad = [
-    "job 0",
-    "job -1",
-    "job x",
-    "job 1 2",
-    "job",
-    "session a b",
-    "bogus",
-    "/metrics bogus",
-    "/metricsfoo",
-    "debug x",
-    "debug 0",
-    "debug 1 2",
-  ]
-  for (const input of bad) {
-    const parsed = parseScope(input)
-    assert.deepEqual(parsed, { ok: false, message: USAGE }, `input: ${JSON.stringify(input)}`)
-    assert.equal(parsed.ok === false && parsed.message, USAGE)
-  }
-})
 
 // ---- latest / not found -------------------------------------------------------------------------------------
 
@@ -387,7 +338,7 @@ test("a debug scope delegates to the optional reader with the default and explic
   const report = metrics(f, makeSource(), debug)
 
   assert.equal(await report.report({ kind: "debug" }, SESSION), "debug 20")
-  assert.equal(await report.report({ kind: "debug", job: 3 }, SESSION), "debug 3")
+  assert.equal(await report.report({ kind: "debug", limit: 3 }, SESSION), "debug 3")
   assert.deepEqual(seen, [20, 3])
 })
 
@@ -434,52 +385,6 @@ test("no more than four children are classified at the same time", async () => {
   assert.ok(maxActive <= 4, `max concurrency was ${maxActive}`)
   assert.ok(maxActive >= 2, `max concurrency was ${maxActive}`)
   assert.ok(text.includes("| **total** | 10 |"), text)
-})
-
-// ---- parseAssessScope ---------------------------------------------------------------------------------------
-
-const ASSESS_USAGE = "Usage: /self-assessment | /self-assessment job <n> | /self-assessment session [id]"
-
-test("parseAssessScope accepts every documented form, tolerating case and spaces", () => {
-  const cases: ReadonlyArray<readonly [string, ScopeParse]> = [
-    ["", { ok: true, scope: { kind: "latest" } }],
-    ["   ", { ok: true, scope: { kind: "latest" } }],
-    ["/self-assessment", { ok: true, scope: { kind: "latest" } }],
-    ["/self-assessment   ", { ok: true, scope: { kind: "latest" } }],
-    ["job 3", { ok: true, scope: { kind: "job", job: 3 } }],
-    ["/self-assessment job 3", { ok: true, scope: { kind: "job", job: 3 } }],
-    ["JOB 4", { ok: true, scope: { kind: "job", job: 4 } }],
-    ["  /Self-Assessment   job   5  ", { ok: true, scope: { kind: "job", job: 5 } }],
-    ["session", { ok: true, scope: { kind: "session" } }],
-    ["SESSION", { ok: true, scope: { kind: "session" } }],
-    ["session ses_abc", { ok: true, scope: { kind: "session", sessionID: "ses_abc" } }],
-    ["/self-assessment session ses_abc", { ok: true, scope: { kind: "session", sessionID: "ses_abc" } }],
-  ]
-  for (const [input, expected] of cases) {
-    assert.deepEqual(parseAssessScope(input), expected, `input: ${JSON.stringify(input)}`)
-  }
-})
-
-test("parseAssessScope rejects debug and malformed input with the exact usage message", () => {
-  const bad = [
-    "debug",
-    "debug 5",
-    "/self-assessment debug",
-    "/metrics",
-    "/metrics job 3",
-    "job 0",
-    "job -1",
-    "job x",
-    "job 1 2",
-    "job",
-    "session a b",
-    "bogus",
-    "/self-assessment bogus",
-    "/self-assessmentfoo",
-  ]
-  for (const input of bad) {
-    assert.deepEqual(parseAssessScope(input), { ok: false, message: ASSESS_USAGE }, `input: ${JSON.stringify(input)}`)
-  }
 })
 
 // ---- assess -------------------------------------------------------------------------------------------------

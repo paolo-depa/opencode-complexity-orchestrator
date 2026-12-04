@@ -1,6 +1,6 @@
 // Pure orchestration of the metrics reports over ports. No `ctx` here: the caller supplies a `Jobs` store,
 // a `SessionSource` and a `Clock`, so the whole module is testable without OpenCode. `report` never swallows
-// errors (the caller decides what to show); `parseScope` is a total parser that never throws.
+// errors (the caller decides what to show). Argument parsing lives in scope.ts.
 
 import type {
   AssessInput,
@@ -10,7 +10,7 @@ import type {
   Dispatch,
   JobMarker,
   MetricsScope,
-  ScopeParse,
+  ReportScope,
   SessionReport,
   SessionSource,
 } from "./types.ts"
@@ -20,12 +20,6 @@ import { classify } from "./classify.ts"
 import { jobReport, orchestratorUsage, sessionReport } from "./aggregate.ts"
 import { renderJob, renderNotFound, renderSession } from "./render.ts"
 import { renderAssessFacts } from "./assess.ts"
-
-/** The one-line help printed for any `/metrics` argument that does not parse. */
-const USAGE = "Usage: /metrics | /metrics job <n> | /metrics session [id] | /metrics debug [n]"
-
-/** The one-line help printed for any `/self-assessment` argument that does not parse. */
-const ASSESS_USAGE = "Usage: /self-assessment | /self-assessment job <n> | /self-assessment session [id]"
 
 /** How many child sessions are classified at the same time. */
 const CHILD_CONCURRENCY = 4
@@ -43,79 +37,7 @@ export interface Metrics {
   /** The Markdown body of the report for `scope`, in `sessionID`. Never wrapped with the metrics marker. */
   report(scope: MetricsScope, sessionID: string): Promise<string>
   /** The `/self-assessment` facts text for `scope`, in `sessionID`. */
-  assess(scope: MetricsScope, sessionID: string): Promise<string>
-}
-
-// ---- Argument parsing ---------------------------------------------------------------------------------------
-
-function usage(message: string): ScopeParse {
-  return { ok: false, message }
-}
-
-/** A positive decimal integer token, or undefined. */
-function positiveInt(token: string): number | undefined {
-  if (!/^[0-9]+$/.test(token)) return undefined
-  const value = Number(token)
-  return value >= 1 ? value : undefined
-}
-
-/** Strips ONE optional leading command word (case-insensitive, followed by whitespace or end). */
-function stripCommand(text: string, command: string): string {
-  const trimmed = text.trim()
-  if (!trimmed.toLowerCase().startsWith(command)) return trimmed
-  const rest = trimmed.slice(command.length)
-  if (rest.length === 0) return ""
-  return /^\s/.test(rest) ? rest.trim() : trimmed
-}
-
-/** Parses the keyword body shared by both commands; `debug` is accepted only when `allowDebug` is set. */
-function parseBody(body: string, allowDebug: boolean, usageText: string): ScopeParse {
-  if (body.length === 0) return { ok: true, scope: { kind: "latest" } }
-
-  const tokens = body.split(/\s+/)
-  const head = tokens[0].toLowerCase()
-
-  if (head === "job") {
-    if (tokens.length === 2) {
-      const job = positiveInt(tokens[1])
-      if (job !== undefined) return { ok: true, scope: { kind: "job", job } }
-    }
-    return usage(usageText)
-  }
-
-  if (head === "session") {
-    if (tokens.length === 1) return { ok: true, scope: { kind: "session" } }
-    if (tokens.length === 2) return { ok: true, scope: { kind: "session", sessionID: tokens[1] } }
-    return usage(usageText)
-  }
-
-  if (allowDebug && head === "debug") {
-    if (tokens.length === 1) return { ok: true, scope: { kind: "debug" } }
-    if (tokens.length === 2) {
-      const job = positiveInt(tokens[1])
-      if (job !== undefined) return { ok: true, scope: { kind: "debug", job } }
-    }
-    return usage(usageText)
-  }
-
-  return usage(usageText)
-}
-
-/**
- * Parses the `/metrics` argument text. Keywords are case-insensitive and extra spaces are tolerated.
- * For a debug scope, `job` is reused to carry the record count: `{ kind: "debug", job: n }` means
- * "the last n records" (default 20 is applied by the reader).
- */
-export function parseScope(text: string): ScopeParse {
-  return parseBody(stripCommand(text, "/metrics"), true, USAGE)
-}
-
-/**
- * Parses the `/self-assessment` argument text. Same forms and rules as `parseScope`, except the command
- * word is `/self-assessment` and the `debug` form is not accepted.
- */
-export function parseAssessScope(text: string): ScopeParse {
-  return parseBody(stripCommand(text, "/self-assessment"), false, ASSESS_USAGE)
+  assess(scope: ReportScope, sessionID: string): Promise<string>
 }
 
 // ---- Helpers ------------------------------------------------------------------------------------------------
@@ -264,20 +186,20 @@ export function createMetrics(deps: MetricsDeps): Metrics {
         return reportSession(sessionID, scope)
       case "debug": {
         if (deps.debug === undefined) return renderNotFound(scope)
-        const text = await deps.debug(scope.job ?? 20)
+        const text = await deps.debug(scope.limit ?? 20)
         return text ?? renderNotFound(scope)
       }
     }
   }
 
   /** Renders the facts text for one job, or not-found when `marker` is missing. */
-  async function assessJob(sessionID: string, scope: MetricsScope, marker: JobMarker | undefined): Promise<string> {
+  async function assessJob(sessionID: string, scope: ReportScope, marker: JobMarker | undefined): Promise<string> {
     if (marker === undefined) return renderNotFound(scope)
     const input = await jobInput(sessionID, marker)
     return renderAssessFacts({ kind: "job", input })
   }
 
-  async function assess(scope: MetricsScope, sessionID: string): Promise<string> {
+  async function assess(scope: ReportScope, sessionID: string): Promise<string> {
     switch (scope.kind) {
       case "latest":
         return assessJob(sessionID, scope, await jobs.latest(sessionID))
@@ -288,8 +210,6 @@ export function createMetrics(deps: MetricsDeps): Metrics {
         if (built === undefined) return renderNotFound(scope)
         return renderAssessFacts({ kind: "session", session: built.session, inputs: built.inputs })
       }
-      case "debug":
-        return renderNotFound(scope)
     }
   }
 

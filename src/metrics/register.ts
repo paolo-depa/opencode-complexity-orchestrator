@@ -9,14 +9,15 @@
 import type { Plugin } from "@opencode/plugin"
 import { createJobs, type Jobs } from "./jobs.ts"
 import { createSource } from "./source.ts"
-import { createMetrics, parseAssessScope, parseScope } from "./service.ts"
+import { createMetrics } from "./service.ts"
+import { parseAssessScope, parseScope } from "./scope.ts"
 import { watchEvents } from "./events.ts"
 import type { Clock } from "./types.ts"
 import { portFromStorage } from "../storagePort.ts"
 import type { RecordSink } from "../telemetry/types.ts"
 import { renderDebug } from "../telemetry/render.ts"
 import { JOB_TOOL } from "../permissions.ts"
-import { ASSESS_MARKER, assessmentRubric, METRICS_MARKER, metricsRelay } from "../prompts.ts"
+import { ASSESS_MARKER, assessmentRubric, METRICS_MARKER, metricsRelay } from "./messages.ts"
 
 type Context = Pick<Plugin.Context, "tool" | "command" | "session" | "model" | "storage" | "event">
 

@@ -13,13 +13,15 @@ const WAITS: Record<BackoffLevel, readonly number[]> = {
   long: [15_000, 45_000, 90_000, 180_000],
 }
 
+export interface RetryError {
+  readonly type: string
+  readonly message?: string
+  readonly status?: number
+  readonly retryAfterMs?: number
+}
+
 export interface RetryInput {
-  readonly error: {
-    readonly type: string
-    readonly message?: string
-    readonly status?: number
-    readonly retryAfterMs?: number
-  }
+  readonly error: RetryError
   /** The attempt under consideration: the initial request is 1, so the first retry is attempt 2. */
   readonly attempt: number
 }
