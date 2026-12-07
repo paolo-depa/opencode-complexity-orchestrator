@@ -51,6 +51,7 @@ export function fromFailure(ev: FailureInput): NewTelemetryRecord {
 
 // ---- Event watcher ------------------------------------------------------------------------------------------
 
+// Why: ADR 0012 (delegation rules and lean startup).
 const WATCHED_TYPES = [
   "session.step.failed",
   "session.retry.scheduled",

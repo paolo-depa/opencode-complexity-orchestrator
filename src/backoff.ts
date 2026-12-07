@@ -67,6 +67,7 @@ export function retryDecision(
       type: raw.type,
       ...(typeof raw.status === "number" ? { status: raw.status } : {}),
     })
+    // Why: ADR 0009 (reactive quota backoff).
     if (failure !== "rate-limit" && failure !== "quota") return undefined
 
     const waits = WAITS[level]
@@ -76,6 +77,7 @@ export function retryDecision(
     const retryAfter =
       typeof raw.retryAfterMs === "number" && Number.isFinite(raw.retryAfterMs) ? raw.retryAfterMs : undefined
     const threshold = waits[waits.length - 1]
+    // Why: ADR 0009 (reactive quota backoff).
     if (retryAfter !== undefined && retryAfter > threshold) return { retry: false }
 
     let delay = waits[index] * jitterFactor(random)

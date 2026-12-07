@@ -25,6 +25,7 @@ export const BASE_POLICY: readonly Rule[] = [
 
 const TIER_ORDER = ["low", "medium", "high"] as const satisfies readonly Complexity[]
 
+// Why: ADR 0011 (subagents behave as vanilla agents).
 /**
  * The worker tiers: the host's default base policy plus the job-tool deny. Nothing else: a tier
  * behaves like any OpenCode subagent (the host itself refuses nested subagents at its default
@@ -34,6 +35,7 @@ export function tierPermissions(): Rule[] {
   return [...BASE_POLICY, { action: JOB_TOOL, resource: "*", effect: "deny" }]
 }
 
+// Why: ADR 0012 (delegation rules and lean startup).
 /**
  * The orchestrator: the host's default base policy plus an edit deny and a shell deny (it never
  * edits and never runs commands; it delegates edits and shell commands to a subagent), then a

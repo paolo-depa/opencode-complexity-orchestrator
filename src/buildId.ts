@@ -19,6 +19,7 @@ export function walkTsFiles(dir: string): string[] {
   return files
 }
 
+// Why: ADR 0004 (ship unbuilt TypeScript sources).
 export function computeBuildId(srcDir: string): string {
   const hash = createHash("sha256")
   for (const file of walkTsFiles(srcDir)) {

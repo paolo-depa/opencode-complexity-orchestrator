@@ -61,6 +61,7 @@ function asNumber(value: unknown): number | undefined {
 
 // ---- Per-kind allowlists ------------------------------------------------------------------------------------
 
+// Why: ADR 0008 (opt-in debug log).
 function sanitizeFailure(source: { [key: string]: unknown }): StoredObject {
   const value: StoredObject = {}
   value.kind = "failure"

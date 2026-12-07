@@ -147,6 +147,7 @@ export async function registerMetrics(ctx: Context, opts: RegisterOptions = {}):
           }
         }
         try {
+          // Why: ADR 0007 (job metrics).
           await ctx.session.synthetic({
             sessionID,
             text,
@@ -178,6 +179,7 @@ export async function registerMetrics(ctx: Context, opts: RegisterOptions = {}):
             const source = createSource(ctx)
             const metrics = createMetrics({ jobs, source, clock, ...(debug !== undefined ? { debug } : {}) })
             const facts = await metrics.assess(parsed.scope, sessionID)
+            // Why: ADR 0010 (self-assessment).
             text = `${ASSESS_MARKER}\n${assessmentRubric()}\n\n${facts}`
           } catch (error) {
             text = relayed(errorLine(error))

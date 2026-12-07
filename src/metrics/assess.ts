@@ -20,6 +20,7 @@ import { fmtCount, fmtDuration, renderJob, renderSession, tokenIn, tokenOut } fr
 import { zeroTokens } from "./aggregate.ts"
 
 const TIERS: readonly Tier[] = ["low", "medium", "high"]
+// Why: ADR 0010 (self-assessment).
 /** At most this many dispatch lines in a job-scope block. */
 const JOB_DISPATCH_LIMIT = 30
 /** At most this many dispatch lines in a session-scope block. */

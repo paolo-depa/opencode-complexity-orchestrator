@@ -6,6 +6,7 @@ import type { ChildError, FailureClass } from "./metrics/types.ts"
 export function failureClass(error?: ChildError): FailureClass {
   if (error === undefined) return "other"
   const type = error.type.toLowerCase()
+  // Why: ADR 0009 (reactive quota backoff).
   if (type.includes("quota") || type.includes("exhausted")) return "quota"
   if (error.status === 429) return "rate-limit"
   if (type.includes("interrupt") || type.includes("abort")) return "interrupted"

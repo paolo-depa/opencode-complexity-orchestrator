@@ -1,5 +1,6 @@
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
+// Why: ADR 0006 (no runtime dependencies).
 import type { Plugin } from "@opencode/plugin"
 import { computeBuildId } from "./buildId.ts"
 import { decide } from "./decide.ts"
@@ -24,6 +25,7 @@ export default {
       console.error(`${PREFIX} not configured, no tiers registered:\n- ${decision.errors.join("\n- ")}`)
     }
 
+    // Why: ADR 0001 (plugin over agent files).
     const registration = await ctx.agent.transform((editor) => {
       for (const spec of decision.agents) {
         editor.update(spec.id, (agent) => {

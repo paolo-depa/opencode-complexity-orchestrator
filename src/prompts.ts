@@ -42,6 +42,7 @@ Red flags that mean the task is NOT medium (it is high):
 
 You tend to under-estimate. When torn between two complexities, suggest the higher one. A wrong escalation costs little; wasted work or a wrong edit costs a lot.`
 
+// Why: ADR 0003 (workers escalate instead of attempting).
 export function tierPrompt(complexity: Complexity, config: Config): string {
   const override = config.overrides[complexity] ? `\n## Additional instructions from the user\n${config.overrides[complexity]}\n` : ""
   return `You are the **${complexity}** tier worker. You receive one self-contained task from an orchestrator.
@@ -95,6 +96,7 @@ ${table}
 - Re-dispatches caused by \`wait\` or \`loop\` do NOT count as escalations; only \`scale up\` does.`
 }
 
+// Why: ADR 0012 (delegation rules and lean startup).
 export function orchestratorPrompt(config: Config): string {
   const low = AGENT_IDS.low
   const medium = AGENT_IDS.medium

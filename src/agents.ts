@@ -19,6 +19,7 @@ export function buildAgents(config: Config, buildId: string): AgentSpec[] {
     mode: "subagent",
     model: config.models[complexity],
     system: tierPrompt(complexity, config),
+    // Why: ADR 0011 (subagents behave as vanilla agents).
     permissions: tierPermissions(),
   }))
   const orchestrator: AgentSpec = {
@@ -32,6 +33,7 @@ export function buildAgents(config: Config, buildId: string): AgentSpec[] {
   return [orchestrator, ...tiers]
 }
 
+// Why: ADR 0001 (plugin over agent files).
 export function buildSetupNeeded(errors: readonly string[], buildId: string): AgentSpec[] {
   return [
     {

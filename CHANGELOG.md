@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+### Documentation
+- CONTRIBUTING.md has ranked development guidelines (readability and security, separation of concerns, minimization and reuse, pointers to the dev docs in the code, no redundancy with OpenCode's bundled features), and ADR 0013 records the decision; non-obvious choices in `src/` now carry a one-line `// Why: ADR NNNN` pointer.
+
 ## [0.1.1] - 2026-12-07
 
 ### Added

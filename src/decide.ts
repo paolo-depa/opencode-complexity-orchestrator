@@ -6,6 +6,7 @@ export interface Decision {
   errors: string[]
 }
 
+// Why: ADR 0012 (delegation rules and lean startup).
 /**
  * Decides which agents to register from an already-parsed config. `decide` never parses and never reads the
  * model catalog: the options are parsed once in `setup`, and a mistyped model id surfaces as a failed dispatch

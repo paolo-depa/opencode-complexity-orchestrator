@@ -27,12 +27,24 @@ node --test test/unit/config.test.ts
 
 Existing code is in `src/`, unit tests in `test/unit/`. A manual end-to-end run (`test/e2e/run.sh`) is described in the README's Develop section; it is optional for a change, and it uses your own models and costs tokens.
 
+## Development guidelines
+
+The order of these guidelines is a precedence: when two guidelines conflict, the earlier one wins.
+
+1. Prioritize human readability and security. Keep the code readable without a diagram: small functions, one job each, and names taken from [GLOSSARY.md](GLOSSARY.md). The plugin must fail closed. A misconfiguration registers no tier and never falls back to the session model, so a change must not introduce a silent default. Never commit secrets; the details are in the secrets rule under [Rules](#rules) and in [SECURITY.md](SECURITY.md).
+2. Prioritize clear separation of concerns. Each module has one job. Configuration, prompts, permissions, backoff and metrics stay in their own modules. A new behaviour goes in the module that owns that concern, or in a new one, not in a catch-all file.
+3. Prioritize minimization and code reuse. Add no new code, option or dependency without need. Reuse existing helpers before writing new ones. Dependencies follow the rule to keep the plugin free of runtime dependencies under [Rules](#rules) ([ADR 0006](docs/adr/0006-no-runtime-dependencies.md)).
+4. Add clear pointers in the code to the development docs behind a choice, wherever the reason is not obvious to a reader. Use exactly one line in this format: `// Why: ADR 00NN (<short title>).` Never copy the ADR text into the comment, do not add pointers to obvious code, and never point at a superseded ADR (ADR 0005 is superseded). The unit test `test/unit/adrPointers.test.ts` checks that every `ADR NNNN` reference in `src/` names an existing ADR that is not superseded.
+5. Avoid redundancy with what the current OpenCode release already bundles. Before adding a feature, check the current OpenCode release, its documentation and its source. If it already provides the behaviour, use it instead. The ADR or pull request must name the OpenCode version checked and the finding, for example "checked OpenCode 2.4.4: no per-tier retry setting, so the plugin adds one".
+
+For example, a shared helper that would couple two unrelated modules loses to a small duplicate, because separation of concerns outranks reuse. A cryptic one-liner loses to a longer readable version, because readability outranks minimization.
+
+Why these guidelines exist and why they rank as they do is recorded in [ADR 0013](docs/adr/0013-development-guidelines.md).
+
 ## Code and tests
 
 - Add or update a unit test with every behaviour change. A bug fix gets a test that fails before the fix.
 - Configuration, prompts, rules and permissions are each covered by their own test file; put a new test next to the code it exercises rather than in a catch-all file.
-- Keep the code readable without a diagram: small functions, one job each, and names taken from the glossary.
-- The plugin must fail closed. A misconfiguration registers no tier and never falls back to the session model, so a change must not introduce a silent default.
 
 ## Rules
 

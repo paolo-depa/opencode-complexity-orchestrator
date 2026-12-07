@@ -39,6 +39,7 @@ export async function registerRetryHook(
   return session.hook("retry", (event) => {
     try {
       const tier = tierOfAgent(event.agent)
+      // Why: ADR 0009 (reactive quota backoff).
       if (tier === undefined) return
       const decision = retryDecision({ error: event.error, attempt: event.attempt }, config.backoff[tier])
       if (decision !== undefined) event.decision = decision

@@ -2,6 +2,7 @@
 // No imports: this module sits below config, permissions and the metrics code so none of them has to
 // depend on another just to learn what a tier is.
 
+// Why: ADR 0002 (three fixed complexities with user-bound models).
 export const COMPLEXITIES = ["low", "medium", "high"] as const
 export type Complexity = (typeof COMPLEXITIES)[number]
 

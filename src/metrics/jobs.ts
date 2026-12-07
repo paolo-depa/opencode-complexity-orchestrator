@@ -19,6 +19,7 @@ import type {
   StoredValue,
 } from "./types.ts"
 
+// Why: ADR 0007 (job metrics).
 /** The public job-marker store. */
 export interface Jobs {
   start(sessionID: string, label?: string): Promise<JobMarker>
@@ -152,6 +153,7 @@ async function startUnlocked(port: StoragePort, clock: Clock, sessionID: string,
   const markers = await readSession(port, sessionID)
   const now = clock.now()
 
+  // Why: ADR 0007 (job metrics).
   for (const { key, marker } of markers) {
     if (marker.status !== "open") continue
     const abandoned: JobMarker = { ...marker, end: now, status: "abandoned" }

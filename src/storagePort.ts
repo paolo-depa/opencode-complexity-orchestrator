@@ -5,6 +5,7 @@
 // Type-only imports on purpose: this file is under `src/`, where a repo test forbids any value import that
 // is not a `node:` builtin or a relative path.
 
+// Why: ADR 0006 (no runtime dependencies).
 import type { Plugin } from "@opencode/plugin"
 import type { StorageEntry, StoragePort, StoredValue } from "./metrics/types.ts"
 
