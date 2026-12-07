@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-07
+
 ### Added
 - `/self-assessment` command (forms: latest job, `job <n>`, `session [id]`): the orchestrator writes a compact read-only assessment of job splitting, tier fit, tier efficiency, overhead and configuration, from the metrics plus one line per dispatch and a few computed numbers; on an open job it ends with a decision hint at a gate. Nothing is stored.
 
@@ -140,7 +142,8 @@ The first release on npm, published with provenance through trusted publishing (
 - Unit tests and a manual end-to-end test.
 - No runtime dependencies.
 
-[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.1-rc.2...HEAD
+[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1
 [0.1.1-rc.2]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1-rc.2
 [0.1.1-rc.1]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1-rc.1
 [0.1.0-rc.3]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.0-rc.3

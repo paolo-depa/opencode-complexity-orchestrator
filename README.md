@@ -83,8 +83,8 @@ Pick the value of `package` from the table. Every row uses the same entry and th
 | Way to install | `package` value | Pinned or self-updating |
 | --- | --- | --- |
 | npm, following the latest release | `opencode-complexity-orchestrator@latest` | self-updating |
-| npm, pinned | `opencode-complexity-orchestrator@0.1.0` | pinned |
-| Git tag | `github:paolo-depa/opencode-complexity-orchestrator#v0.1.0` | pinned |
+| npm, pinned | `opencode-complexity-orchestrator@0.1.1` | pinned |
+| Git tag | `github:paolo-depa/opencode-complexity-orchestrator#v0.1.1` | pinned |
 | Git repository, no ref | `github:paolo-depa/opencode-complexity-orchestrator` | pinned to the version it first installed |
 | A local checkout | `/path/to/opencode-complexity-orchestrator` | loaded in place from disk |
 
