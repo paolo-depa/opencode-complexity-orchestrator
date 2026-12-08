@@ -1,6 +1,6 @@
 # No runtime dependencies
 
-The plugin ships with no runtime dependencies. `src/index.ts` imports `Plugin` from `@opencode/plugin` as a type only (`import type`) and exports a plain object with `satisfies Plugin.Plugin`, so nothing is loaded at runtime. `Plugin.define(x)` merely returns `x`; OpenCode's host supplies its own copy of `@opencode/plugin` and refuses to load a plugin-local copy, so the package only needs the SDK to typecheck and it lives in devDependencies. Every other import in `src/` is a `node:` builtin or a relative file.
+The plugin ships with no runtime dependencies. `src/index.ts` imports `Plugin` from `@opencode/plugin` as a type only (`import type`) and exports a plain object with `satisfies Plugin.Plugin`, so nothing is loaded at runtime. `Plugin.define(x)` merely returns `x`; OpenCode's host supplies its own copy of `@opencode/plugin` and refuses to load a plugin-local copy, so the package only needs the SDK to typecheck and it lives in devDependencies. Every other import in `src/` is a `node:` builtin or a relative file. The OpenCode plugin docs show `export default Plugin.define({...})` as the canonical form, but `Plugin.define` is a value import from `@opencode/plugin` that would reintroduce the runtime dependency this ADR removes, so the plugin keeps a plain-object default export with a type-only import of the SDK.
 
 The result: a user who installs the plugin installs zero dependencies instead of about 270 transitive packages, including ones GitHub Dependabot flags (glob, minimatch, cross-spawn) that the plugin never loads.
 

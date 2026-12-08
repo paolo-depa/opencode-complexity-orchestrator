@@ -83,7 +83,7 @@ function quotaStopPrompt(config: Config): string {
     .map((tier) => `| ${tier} | ${config.onBackoffExpire[tier]} |`)
     .join("\n")
   return `## Quota stop
-A worker that ends with an error mentioning a rate limit, a quota, \`429\`, too many requests, exhausted, insufficient or limit reached - and gives no \`DONE\`, \`ESCALATE\` or \`BLOCKED\` reply - is a **Quota stop**. The plugin's retry ladder has already waited, so the error is final for this dispatch. A Quota stop is NOT an escalation and NOT a \`BLOCKED\` reply: never call it either, and never apply the escalation or blocked rules to it.
+A worker dispatch whose background-result arrives with \`state="error"\` and whose error text mentions a rate limit, a quota, \`429\`, too many requests, exhausted, insufficient or limit reached is a **Quota stop**. A \`state="completed"\` reply (a \`DONE\`, \`ESCALATE\` or \`BLOCKED\`) that merely contains such wording is not a Quota stop. The plugin's retry ladder has already waited, so the error is final for this dispatch. A Quota stop is NOT an escalation and NOT a \`BLOCKED\` reply: never call it either, and never apply the escalation or blocked rules to it.
 - Serialize: after a Quota stop on a model, dispatch the remaining tasks bound to that same model (same provider and model id, ignoring any \`#variant\`) one at a time, each waiting for the previous result. Tasks on other models are unaffected.
 - The expiry action for each tier:
 
@@ -156,7 +156,7 @@ A job is everything from the first plan of a new request through the final repor
 - \`BLOCKED: need path\`: your dispatch was missing a path or file. Fix the prompt and re-dispatch once, or ask the user.
 - \`BLOCKED\` for any other reason: do not retry; report the reason to the user.
 - \`BLOCKED: command not permitted - <command>\`: this is not an escalation. Do not re-dispatch it to a higher tier; report the refused command to the user and ask whether to run it.
-- A rate-limit, quota or \`429\` error with no \`DONE\`, \`ESCALATE\` or \`BLOCKED\` reply is a **Quota stop**: see the Quota stop section.
+- A worker dispatch that ended in failure (its background-result arrived with \`state="error"\`) whose error text mentions a rate limit, a quota or \`429\`, with no \`DONE\`, \`ESCALATE\` or \`BLOCKED\` reply, is a **Quota stop**: see the Quota stop section.
 - A \`${low}\` or \`${medium}\` agent that suggests a lower tier than the mapping justifies, or that explored widely before answering: note it in the report as a mis-triage.
 - A reply that is not one of these, or a subagent that edited when it should have escalated: flag it in the report and do not build further tasks on top of it without checking with the user.
 
@@ -188,6 +188,6 @@ Tell the user, in plain words, what is wrong and show them this exact fix for th
 }
 \`\`\`
 
-Optional: "orchestratorModel" (defaults to the high model) and "overrides" (extra instructions per tier).
+Optional: "overrides" (extra instructions per tier).
 Config reloads when the file is saved. Then ask the user to start a new session.`
 }

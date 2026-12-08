@@ -1,6 +1,6 @@
 {
   "name": "opencode-complexity-orchestrator",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "OpenCode plugin: an orchestrator that splits jobs and routes each task to a low, medium or high complexity tier, each bound to a model you choose.",
   "type": "module",
   "license": "MIT",
@@ -20,7 +20,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.4.3",
+    "@opencode/plugin": "2.4.5",
     "@types/node": "^24.0.0",
     "typescript": "^7.0.2"
   },

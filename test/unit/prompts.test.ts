@@ -139,6 +139,8 @@ test("Quota stop section recognizes the failure and is not an escalation", () =>
   for (const word of ["rate limit", "quota", "429", "too many requests", "exhausted", "insufficient", "limit reached"]) {
     assert.ok(prompt.includes(word), `missing recognition word: ${word}`)
   }
+  assert.match(prompt, /A worker dispatch whose background-result arrives with `state="error"` and whose error text mentions a rate limit/)
+  assert.match(prompt, /A `state="completed"` reply \(a `DONE`, `ESCALATE` or `BLOCKED`\) that merely contains such wording is not a Quota stop/)
   assert.match(prompt, /is NOT an escalation and NOT a `BLOCKED` reply/)
   assert.match(prompt, /never apply the escalation or blocked rules to it/)
   assert.match(prompt, /same provider and model id, ignoring any `#variant`/)
@@ -178,7 +180,7 @@ test("Quota stop table shows the configured expiry action per tier and no backof
 
 test("Quota stop is referenced from Step 4 and required in Step 5", () => {
   const prompt = orchestratorPrompt(config())
-  assert.match(prompt, /with no `DONE`, `ESCALATE` or `BLOCKED` reply is a \*\*Quota stop\*\*: see the Quota stop section/)
+  assert.match(prompt, /A worker dispatch that ended in failure \(its background-result arrived with `state="error"`\) whose error text mentions a rate limit, a quota or `429`, with no `DONE`, `ESCALATE` or `BLOCKED` reply, is a \*\*Quota stop\*\*: see the Quota stop section/)
   assert.match(prompt, /List every Quota stop and what was done about each one/)
 })
 

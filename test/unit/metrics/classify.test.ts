@@ -110,6 +110,22 @@ test("failureClass checks quota before rate-limit", () => {
   assert.equal(failureClass({ type: "quota_exceeded", status: 429 }), "quota")
 })
 
+test("failureClass maps the host's rate-limit type to rate-limit with or without a 429", () => {
+  assert.equal(failureClass({ type: "provider.rate-limit" }), "rate-limit")
+  assert.equal(failureClass({ type: "provider.rate-limit", status: 429 }), "rate-limit")
+  assert.equal(failureClass({ type: "provider.rate-limit", status: 503 }), "rate-limit")
+})
+
+test("failureClass maps the host's quota and -limit types to quota", () => {
+  assert.equal(failureClass({ type: "provider.quota" }), "quota")
+  assert.equal(failureClass({ type: "provider.free-limit" }), "quota")
+  assert.equal(failureClass({ type: "provider.budget-limit" }), "quota")
+  assert.equal(failureClass({ type: "provider.model-budget-limit" }), "quota")
+  assert.equal(failureClass({ type: "provider.go-limit" }), "quota")
+  assert.equal(failureClass({ type: "provider.chatgpt-limit" }), "quota")
+  assert.equal(failureClass({ type: "provider.chatgpt-workspace-limit" }), "quota")
+})
+
 test("failureClass maps interrupt and abort to interrupted", () => {
   assert.equal(failureClass({ type: "interrupted" }), "interrupted")
   assert.equal(failureClass({ type: "aborted" }), "interrupted")

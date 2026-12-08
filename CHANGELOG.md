@@ -4,8 +4,21 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-08
+
+### Changed
+- The `@opencode/plugin` devDependency is bumped to 2.4.5, matching OpenCode 2.4.5 (the 2.4.3 to 2.4.5 API change is additive only).
+
+### Removed
+- **BREAKING:** the `orchestratorModel` option is removed. It set the orchestrator agent's model, but OpenCode resolves a session's model from the session's own selection (the model picker), which takes priority over an agent's model, so the option had no effect once the user had picked a model. The orchestrator now always runs on the session's model; to run it on a different model, change the session's model in the picker. The three worker tiers are unaffected. A configuration still containing `orchestratorModel` is now an unknown-option error: delete it.
+
+### Fixed
+- Failure classification now recognises the host's `provider.rate-limit` and quota error types (`free-limit`, `budget-limit`, `model-budget-limit`, `go-limit`, `chatgpt-limit`, `chatgpt-workspace-limit`), so a rate-limit or quota dispatch is no longer misclassified as a generic provider error.
+- A Quota stop now requires the dispatch to have failed (its background-result arrived with `state="error"`) in addition to the error wording; a completed reply that merely mentions a rate limit or a quota is no longer misread as a Quota stop.
+
 ### Documentation
 - CONTRIBUTING.md has ranked development guidelines (readability and security, separation of concerns, minimization and reuse, pointers to the dev docs in the code, no redundancy with OpenCode's bundled features), and ADR 0013 records the decision; non-obvious choices in `src/` now carry a one-line `// Why: ADR NNNN` pointer.
+- README documents managing the plugin with the OpenCode CLI (`opencode plugin add/list/check/update/remove`), how to disable it, and when a restart is needed; it notes that the project is not affiliated with the OpenCode team; ADR 0006 records why the plugin keeps a plain-object default export instead of the docs' `Plugin.define` form.
 
 ## [0.1.1] - 2026-12-07
 
@@ -145,7 +158,8 @@ The first release on npm, published with provenance through trusted publishing (
 - Unit tests and a manual end-to-end test.
 - No runtime dependencies.
 
-[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.2
 [0.1.1]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1
 [0.1.1-rc.2]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1-rc.2
 [0.1.1-rc.1]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1-rc.1

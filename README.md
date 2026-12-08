@@ -4,6 +4,8 @@
 
 An [OpenCode](https://opencode.ai) plugin that sorts work by complexity and sends each piece to the cheapest model that can do it.
 
+This project is not built by, and is not affiliated with, the OpenCode team.
+
 You hand the **orchestrator** a list of jobs. It splits them into small tasks, labels each `low`, `medium` or `high`, shows you the plan, and waits for your approval. Then it dispatches every task to a worker (a **tier**) running on a model you chose for that complexity. A worker that finds its task too hard refuses it instead of guessing, and the orchestrator re-plans.
 
 ```
@@ -83,12 +85,18 @@ Pick the value of `package` from the table. Every row uses the same entry and th
 | Way to install | `package` value | Pinned or self-updating |
 | --- | --- | --- |
 | npm, following the latest release | `opencode-complexity-orchestrator@latest` | self-updating |
-| npm, pinned | `opencode-complexity-orchestrator@0.1.1` | pinned |
-| Git tag | `github:paolo-depa/opencode-complexity-orchestrator#v0.1.1` | pinned |
+| npm, pinned | `opencode-complexity-orchestrator@0.1.2` | pinned |
+| Git tag | `github:paolo-depa/opencode-complexity-orchestrator#v0.1.2` | pinned |
 | Git repository, no ref | `github:paolo-depa/opencode-complexity-orchestrator` | pinned to the version it first installed |
 | A local checkout | `/path/to/opencode-complexity-orchestrator` | loaded in place from disk |
 
 According to [OpenCode's plugin docs](https://opencode.ai/docs), a plugin named with `@latest`, a version range or a Git branch updates itself (checked at startup and every 24 hours), while a bare Git repository, an exact version or a commit hash stays pinned. The package is published on npm (see [CHANGELOG.md](CHANGELOG.md) and the repository's releases). Provenance can be checked with npm 11 (`npm audit signatures`); npm 10 reports a false "tampered" warning.
+
+### Managing
+
+A package install can also be managed with the OpenCode CLI: `opencode plugin add opencode-complexity-orchestrator`, `opencode plugin list`, `opencode plugin check`, `opencode plugin update` and `opencode plugin remove` (add the exact version to `add` to pin it).
+
+To disable the plugin without removing its entry, add `"-opencode-complexity-orchestrator"` to the `plugins` array of your `opencode.json(c)`.
 
 Model ids use OpenCode's own form, `provider/model` with an optional `#variant`. Open `/models` in OpenCode to see the valid ids. The configuration is reloaded when you save the file.
 
@@ -97,13 +105,14 @@ Model ids use OpenCode's own form, `provider/model` with an optional `#variant`.
 | Option | Required | Meaning |
 | --- | --- | --- |
 | `models.low`, `models.medium`, `models.high` | yes | The model bound to each tier. |
-| `orchestratorModel` | no | Model for the orchestrator. Defaults to `models.high`. |
 | `overrides` | no | Extra instructions appended to one tier's prompt, for example `{ "low": "Use tabs." }`. |
 | `backoff` | no | Per-tier retry ladder for rate-limit and quota failures, for example `{ "low": "short", "medium": "standard", "high": "long" }`. A missing tier is `standard`. See [Quota backoff](#quota-backoff). |
 | `onBackoffExpire` | no | What the orchestrator does after a **Quota stop** (the ladder ran out, or a provider wait was longer than the level's last step), per tier: `ask` (default) prints a new plan and asks you to wait, stop or scale up; `loop` re-dispatches the same task by itself with no cap, for unattended runs. For example `{ "low": "loop", "medium": "ask", "high": "ask" }`. A missing tier is `ask`. See [Quota backoff](#quota-backoff). |
 | `telemetry` | no | Off by default. `true` keeps a small debug log of failures in the plugin's storage; the object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. See [Debug log (optional)](#debug-log-optional). |
 
 Unknown options and malformed option values are errors, so a mistake in the configuration shape cannot pass silently. Model ids are not checked at startup, so a mistyped id shows up as a failed dispatch the first time that tier runs.
+
+The orchestrator always runs on the model the session has selected, the one shown in OpenCode's model picker. The plugin does not set the orchestrator's model and cannot override it: OpenCode resolves a session's model from the session's own selection, which takes priority over any model set on an agent. To run the orchestrator on a different model, for example a cheaper one, change the session's model in the picker; the three worker tiers are unaffected, because each runs in a fresh subagent session that takes its model from its bound model. See [ADR 0014](docs/adr/0014-orchestrator-runs-on-the-session-model.md).
 
 ### If it is misconfigured
 
@@ -131,7 +140,7 @@ Cheaper models tend to under-estimate. Each tier is told to judge the task from 
 
 ### Permissions
 
-The worker tiers and the orchestrator follow OpenCode's default permission rules plus your own rules, like any OpenCode agent. The plugin registers only the rules orchestration needs. The tiers register nothing beyond that: they do not delegate, and OpenCode itself refuses nested subagents at its default depth. The orchestrator has no shell and cannot edit: it delegates every edit and shell command, including `git status`, tests and builds, to a subagent, and it can call only the three tiers. The tiers cannot call the metrics job tool. If one of your own rules refuses a worker a command, it stops that step and replies `BLOCKED: command not permitted - <command>`, and the orchestrator reports it to you and does not re-dispatch it to a higher tier. To gate worker shells, add permission rules to your own `opencode.jsonc`, for example `{ "action": "shell", "resource": "*", "effect": "ask" }`.
+The worker tiers and the orchestrator follow OpenCode's default permission rules plus your own rules, like any OpenCode agent. The plugin registers only the rules orchestration needs. The tiers register nothing beyond that: they do not delegate only at the host's default `experimental.subagent_depth` (1); if you raise that setting, a tier can launch subagents like any other agent, because the plugin registers no deny for it. The orchestrator has no shell and cannot edit: it delegates every edit and shell command, including `git status`, tests and builds, to a subagent, and it can call only the three tiers. The tiers cannot call the metrics job tool. If one of your own rules refuses a worker a command, it stops that step and replies `BLOCKED: command not permitted - <command>`, and the orchestrator reports it to you and does not re-dispatch it to a higher tier. To gate worker shells, add permission rules to your own `opencode.jsonc`, for example `{ "action": "shell", "resource": "*", "effect": "ask" }`.
 
 ## Demo
 
@@ -177,7 +186,7 @@ On rate-limit (HTTP 429) and quota failures the worker tiers retry on a per-tier
 
 The ladder applies only to the three worker tiers (not the orchestrator or other agents) and only to rate-limit and quota errors, through OpenCode's session `retry` hook; every other error keeps OpenCode's own retry behaviour. If the provider's own wait (`Retry-After`) is longer than the level's last wait, or the ladder is exhausted, the plugin stops retrying so the failure surfaces; otherwise the delay is the larger of the ladder step and the provider's wait. OpenCode's built-in maximum attempt count remains a hard limit and can cut the ladder short.
 
-When the ladder runs out (or a provider wait is longer than the level's last step) and the worker ends with a rate-limit or quota error, that dispatch is a **Quota stop**. The orchestrator recognises it from the wording of the error (a rate limit, a quota, `429`, too many requests, exhausted, insufficient or limit reached), with no plugin marker; it is not an escalation and not `BLOCKED`. After a Quota stop the remaining tasks bound to the same model (same provider and model id, ignoring `#variant`) are dispatched one at a time.
+When the ladder runs out (or a provider wait is longer than the level's last step) and the worker ends with a rate-limit or quota error, that dispatch is a **Quota stop**. The orchestrator recognises it only when the dispatch failed (OpenCode delivers its result with `state="error"`) and the error text mentions a rate limit, a quota, `429`, too many requests, exhausted, insufficient or limit reached; a completed reply (`DONE`, `ESCALATE` or `BLOCKED`) that merely mentions such words is not a Quota stop. The wording is a classification aid, not a plugin marker. A Quota stop is not an escalation and not `BLOCKED`. After a Quota stop the remaining tasks bound to the same model (same provider and model id, ignoring `#variant`) are dispatched one at a time.
 
 What happens to the blocked task is set per tier with the `onBackoffExpire` option (a missing tier is `ask`):
 
@@ -188,7 +197,7 @@ Re-dispatches from `wait` or `loop` do not count as escalations; only `scale up`
 
 > **Warning:** in `loop` mode a quota that does not clear keeps re-dispatching forever and keeps spending orchestrator tokens (and a fresh worker context every round) until you stop it. A provider that asks for hours of waiting makes this worse, because every round fails after the first request. Use `loop` only for unattended runs you can stop, and prefer a longer `backoff` level. One local test against a mock that always returned `429`, at the `standard` level, looped for about 12 minutes and produced 8 dispatches, all failed, costing about $0.10 and about 360k input tokens on the orchestrator's model; that is a single measurement against a mock, not a guarantee, and the real cost depends on the orchestrator's model and context size. In that run the stop button ended the dispatch that was running and the orchestrator did not re-dispatch afterwards (observed once, not guaranteed).
 
-Honest limits: recognising a Quota stop by wording has only been tested against a local mock that always returns `429`; a real provider's wording may differ, and `/metrics` shows how the plugin classified the failure (`Failed: ... (quota n)`). The `backoff` and `onBackoffExpire` options take effect after an OpenCode restart, like the other plugin options.
+Honest limits: recognising a Quota stop (a failed dispatch with `state="error"` whose error matches the wording) has only been tested against a local mock that always returns `429`; a real provider's wording may differ, and `/metrics` shows how the plugin classified the failure (`Failed: ... (quota n)`). The options take effect when the configuration is reloaded (when you save the file); changes to a locally loaded plugin's code may still require restarting OpenCode.
 
 ## Metrics
 

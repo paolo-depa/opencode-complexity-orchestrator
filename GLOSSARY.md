@@ -57,7 +57,7 @@ The named length of a tier's backoff ladder: `short`, `standard` (the default) o
 _Avoid_: Profile, aggressiveness
 
 **Quota stop**:
-A dispatch that ended because the provider refused it with a rate-limit or quota error after the backoff ladder ran out. The orchestrator recognises it from the wording of the error. It is not an Escalation and not a Blocked reply, and the orchestrator never calls it either.
+A dispatch that ended because the provider refused it with a rate-limit or quota error after the backoff ladder ran out. The orchestrator recognises it from the dispatch having failed (the host's `state="error"` signal) plus the wording of the error. It is not an Escalation and not a Blocked reply, and the orchestrator never calls it either.
 _Avoid_: Blocked, rate-limit failure, provider error
 
 **Expiry action**:

@@ -23,10 +23,10 @@ export function buildAgents(config: Config, buildId: string): AgentSpec[] {
     permissions: tierPermissions(),
   }))
   const orchestrator: AgentSpec = {
+    // Why: ADR 0014 (orchestrator runs on the session's model).
     id: AGENT_IDS.orchestrator,
     description: `Splits jobs into the simplest possible tasks, shows a plan for approval, then dispatches each task to the cheapest capable complexity tier [build ${buildId}]`,
     mode: "primary",
-    model: config.orchestratorModel,
     system: orchestratorPrompt(config),
     permissions: orchestratorPermissions(),
   }

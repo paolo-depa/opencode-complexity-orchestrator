@@ -14,7 +14,6 @@ export interface ModelRef {
 
 export interface Config {
   models: Record<Complexity, ModelRef>
-  orchestratorModel: ModelRef
   overrides: Partial<Record<Complexity, string>>
   backoff: Record<Complexity, BackoffLevel>
   onBackoffExpire: Record<Complexity, ExpiryAction>
@@ -23,7 +22,7 @@ export interface Config {
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] }
 
-const OPTION_KEYS = ["models", "orchestratorModel", "overrides", "backoff", "onBackoffExpire", "telemetry"]
+const OPTION_KEYS = ["models", "overrides", "backoff", "onBackoffExpire", "telemetry"]
 
 const TELEMETRY_KEYS = ["replies"]
 
@@ -110,13 +109,6 @@ export function parseOptions(options: unknown): ParseResult {
     }
   }
 
-  let orchestratorModel: ModelRef | undefined
-  if (input.orchestratorModel !== undefined) {
-    const parsed = parseModel(input.orchestratorModel)
-    if (typeof parsed === "string") errors.push(`orchestratorModel: ${parsed}`)
-    else orchestratorModel = parsed
-  }
-
   const overrides =
     input.overrides === undefined
       ? {}
@@ -165,5 +157,5 @@ export function parseOptions(options: unknown): ParseResult {
 
   if (errors.length > 0) return { ok: false, errors }
   const complete = models as Record<Complexity, ModelRef>
-  return { ok: true, config: { models: complete, orchestratorModel: orchestratorModel ?? complete.high, overrides, backoff, onBackoffExpire, telemetry } }
+  return { ok: true, config: { models: complete, overrides, backoff, onBackoffExpire, telemetry } }
 }

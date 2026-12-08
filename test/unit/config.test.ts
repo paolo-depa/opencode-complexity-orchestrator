@@ -24,15 +24,20 @@ test("valid options apply defaults", () => {
   const result = parseOptions(good)
   assert.ok(result.ok)
   if (!result.ok) return
-  assert.equal(formatModel(result.config.orchestratorModel), "acme/strong#max")
   assert.deepEqual(result.config.overrides, {})
 })
 
-test("explicit orchestratorModel and overrides are honoured", () => {
-  const result = parseOptions({ ...good, orchestratorModel: "acme/orch", overrides: { low: "  be terse  ", medium: "  " } })
+test("orchestratorModel is rejected as an unknown option", () => {
+  const result = parseOptions({ ...good, orchestratorModel: "acme/orch" })
+  assert.ok(!result.ok)
+  if (result.ok) return
+  assert.ok(result.errors.some((error) => error.includes("orchestratorModel")))
+})
+
+test("overrides are honoured", () => {
+  const result = parseOptions({ ...good, overrides: { low: "  be terse  ", medium: "  " } })
   assert.ok(result.ok)
   if (!result.ok) return
-  assert.equal(formatModel(result.config.orchestratorModel), "acme/orch")
   assert.deepEqual(result.config.overrides, { low: "be terse" })
 })
 

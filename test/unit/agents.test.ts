@@ -11,11 +11,11 @@ function config(extra: Record<string, unknown> = {}) {
   return result.config
 }
 
-test("registers one primary orchestrator and three subagents bound to the configured models", () => {
+test("registers one primary orchestrator and three subagents; the tiers are bound to the configured models and the orchestrator has no model", () => {
   const agents = buildAgents(config(), "abc12345")
   assert.deepEqual(agents.map((a) => a.id), [AGENT_IDS.orchestrator, AGENT_IDS.low, AGENT_IDS.medium, AGENT_IDS.high])
   assert.deepEqual(agents.map((a) => a.mode), ["primary", "subagent", "subagent", "subagent"])
-  assert.deepEqual(agents.map((a) => a.model?.id), ["strong", "small", "mid", "strong"])
+  assert.deepEqual(agents.map((a) => a.model?.id), [undefined, "small", "mid", "strong"])
 })
 
 test("orchestrator description carries the build id", () => {
