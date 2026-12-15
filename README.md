@@ -144,6 +144,8 @@ Cheaper models tend to under-estimate. Each tier is told to judge the task from 
 
 The worker tiers follow OpenCode's default permission rules plus your own rules, like any OpenCode agent. The plugin registers no rules for them beyond two structural denies: a tier cannot call the metrics job tool or the `/iamhere` tool. The orchestrator is narrower: a catch-all deny refuses every tool, followed by an allowlist of read, glob, grep, webfetch, skills, the question tool, Code Mode, the three tiers and the two plugin tools. It has no shell and cannot edit. Rule order matters: agent rules come first and the last matching rule wins, so one of your own `allow` rules can re-open a tool for the orchestrator. If one of your own rules refuses a worker a command, it stops that step and replies `BLOCKED: command not permitted - <command>`, and the orchestrator reports it to you and does not re-dispatch it to a higher tier. To gate worker shells, add permission rules to your own `opencode.jsonc`, for example `{ "action": "shell", "resource": "*", "effect": "ask" }`.
 
+Permission patterns for reads inside a repository match the workspace-relative path. A rule written as `*/.netrc`, `**/.netrc` or `/workspace/.netrc` therefore does not match a `.netrc` in the repository, while `*.netrc` and `.netrc` do. The same applies to the `policies` layer, where the matching resource is `read:*.netrc`. A deny that never matches fails silently, so check a new rule against the path the tool reports. This was verified on OpenCode 2.4.5 and 2.4.0 and is not specific to this plugin: `build` behaves identically.
+
 ## Demo
 
 Illustrative, not captured output. For the three sample jobs from [Use](#use), the plan might look like this:

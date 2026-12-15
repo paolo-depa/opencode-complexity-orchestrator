@@ -34,6 +34,14 @@ On OpenCode 2.4.5 (container); rule ordering also checked on 2.4.0.
 - Unverified: the `webfetch`, `skill` and `question` allows at runtime. `webfetch` was missing from the tool catalog on the versions tested.
 - Only 2.4.5 was tested for this shape; the 2.4.0 check covered rule ordering only.
 
+## Glob matching
+
+A `read` rule matches the workspace-relative path for a file inside the repository.
+- `*.netrc` and `.netrc` block an in-repo `.netrc`.
+- `*/.netrc`, `**/.netrc` and `/workspace/.netrc` do not.
+- `policies` matches the same way: `read:*.netrc` works, `read:*/.netrc` does not.
+- Verified on 2.4.5 and 2.4.0 with `build` as well as with a tier, so this is host behaviour, not a plugin rule.
+
 ## Alternatives rejected
 
 - Do nothing and document a user-side `policies` workaround: it depends on every user's config and leaves third-party code tools usable.
