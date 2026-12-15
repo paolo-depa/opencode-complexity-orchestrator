@@ -95,3 +95,9 @@ _Avoid_: Checkpoint, pause
 **Escalation waste**:
 The tokens spent on dispatches that ended in an Escalation. They bought no result, only the findings passed to the next dispatch.
 _Avoid_: Escalation cost, overhead
+
+**Catch-all deny**:
+The rule `{ "action": "*", "resource": "*", "effect": "deny" }` in the orchestrator's permission array. Every tool that is not explicitly allowed after it is refused. The orchestrator uses it so a tool the plugin does not know about, such as a third-party code-execution tool, cannot be called.
+
+**Orchestrator allowlist**:
+The rules after the catch-all deny in the orchestrator's permission array: the three tiers, read, glob, grep, webfetch, skills, the question tool, Code Mode, and the two plugin tools. Anything else is denied. See ADR 0016.

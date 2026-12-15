@@ -18,6 +18,8 @@ The same rule covers a host that does not answer the model-list read. After thre
 
 Originally the tiers had deny/ask rules for the web tools and network shell commands (the `remote` option). On 2026-12-03 the shell became an allow-list with guards, protected-edit rules and the `allowCommands` option. On 2026-12-04 all of that was removed: it produced a prompt for every ordinary step and was judged unmanageable, so the tiers follow the host's defaults instead.
 
+The orchestrator case in [ADR 0016](0016-orchestrator-catch-all-deny-with-allowlist.md) differs from that removed tier allow-list: the tiers' list used `ask` and prompted on every step, while the orchestrator's uses `deny` over a fixed, small tool set, so it cannot prompt.
+
 ## Host facts that still apply
 
 Verified on OpenCode 2.4.3. These host facts still apply.
