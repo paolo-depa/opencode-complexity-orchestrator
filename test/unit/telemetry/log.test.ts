@@ -338,6 +338,45 @@ test("malformed meta is recovered by scanning the stored record keys", async () 
   )
 })
 
+// ---- Multi-page meta scan -----------------------------------------------------------------------------------
+
+test("a meta scan that spans two pages follows the next cursor", async () => {
+  class PagedPort extends FakePort {
+    readonly afterArgs: Array<string | undefined> = []
+    override async scan(options: {
+      readonly prefix: string
+      readonly after?: string
+      readonly limit?: number
+    }): Promise<{ readonly entries: readonly StorageEntry[]; readonly next?: string }> {
+      this.afterArgs.push(options.after)
+      if (options.after === undefined) {
+        return {
+          entries: [
+            { key: recordKey(0), value: null },
+            { key: recordKey(1), value: null },
+          ],
+          next: recordKey(1),
+        }
+      }
+      return { entries: [{ key: recordKey(2), value: null }] }
+    }
+  }
+
+  const port = new PagedPort()
+  for (const seq of [0, 1, 2]) {
+    port.seed(recordKey(seq), { kind: "failure", sessionID: "s", phase: "step", errorClass: "E", at: seq, seq })
+  }
+  const sink = createRingSink(port, fakeClock(), 10)
+
+  const records = await sink.read()
+
+  assert.deepEqual(port.afterArgs, [undefined, recordKey(1)])
+  assert.deepEqual(
+    records.map((record) => record.seq),
+    [0, 1, 2],
+  )
+})
+
 // ---- read waits for pending writes --------------------------------------------------------------------------
 
 test("read waits for pending writes", async () => {

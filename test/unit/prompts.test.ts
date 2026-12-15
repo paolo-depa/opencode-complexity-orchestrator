@@ -1,8 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { orchestratorPrompt, setupNeededPrompt, tierPrompt } from "../../src/prompts.ts"
-import { ASSESS_MARKER, METRICS_MARKER, assessmentRubric } from "../../src/metrics/messages.ts"
-import { JOB_TOOL } from "../../src/permissions.ts"
+import { ASSESS_MARKER, IAMHERE_MARKER, METRICS_MARKER, assessmentRubric } from "../../src/metrics/messages.ts"
+import { JOB_TOOL, IAMHERE_TOOL } from "../../src/permissions.ts"
 import { parseOptions, type Complexity } from "../../src/config.ts"
 
 function config(extra: Record<string, unknown> = {}) {
@@ -115,13 +115,19 @@ test("tier prompts invite no delegation", () => {
 })
 
 test("workers and the setup-needed prompt never hear about the job tool or the metrics marker", () => {
-  const forbidden = [JOB_TOOL, "Job marking", METRICS_MARKER, ASSESS_MARKER]
+  const forbidden = [JOB_TOOL, "Job marking", METRICS_MARKER, ASSESS_MARKER, IAMHERE_TOOL, IAMHERE_MARKER]
   for (const complexity of COMPLEXITIES) {
     const prompt = tierPrompt(complexity, config())
     for (const text of forbidden) assert.ok(!prompt.includes(text), `${complexity} tier leaked ${text}`)
   }
   const setup = setupNeededPrompt(["some problem"])
   for (const text of forbidden) assert.ok(!setup.includes(text), `setup-needed prompt leaked ${text}`)
+})
+
+test("the orchestrator prompt never mentions the iamhere tool or marker (prompts.ts is untouched)", () => {
+  const prompt = orchestratorPrompt(config())
+  assert.ok(!prompt.includes(IAMHERE_TOOL), "orchestrator prompt leaked the iamhere tool name")
+  assert.ok(!prompt.includes(IAMHERE_MARKER), "orchestrator prompt leaked the iamhere marker")
 })
 
 test("no prompt contains a key or token", () => {

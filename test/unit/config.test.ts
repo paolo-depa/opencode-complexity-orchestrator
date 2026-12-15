@@ -41,6 +41,12 @@ test("overrides are honoured", () => {
   assert.deepEqual(result.config.overrides, { low: "be terse" })
 })
 
+test("overrides rejects a non-string value for a tier", () => {
+  const result = parseOptions({ ...good, overrides: { low: 3 } })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.deepEqual(result.errors, ["overrides.low must be a string"])
+})
+
 test("missing options fail closed with every problem listed", () => {
   for (const options of [undefined, null, {}]) {
     const result = parseOptions(options)

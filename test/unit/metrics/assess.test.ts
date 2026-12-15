@@ -130,6 +130,13 @@ test("dispatch lines carry the id, tier, outcome, run time and in/out tokens onl
   assertClean(text)
 })
 
+test("a failed dispatch with no failure class renders plain failed, not failed (…)", () => {
+  const text = renderAssessFacts(jobFacts(job(), [dispatch({ childID: "f1", outcome: "failed" })]))
+  assert.ok(text.includes("- f1 · low · failed · - · in 0 / out 0"))
+  assert.ok(!text.includes("failed ("))
+  assertClean(text)
+})
+
 test("in counts input+cacheRead+cacheWrite and out counts output+reasoning", () => {
   const text = renderAssessFacts(
     jobFacts(job(), [dispatch({ childID: "c1", tokens: tokens({ input: 10, cacheRead: 20, cacheWrite: 30, output: 40, reasoning: 50 }) })]),
@@ -221,6 +228,17 @@ test("session scope: one summary line per job then the 10 most expensive dispatc
 
 // ---- computed numbers ----------------------------------------------------------------------------------------
 
+test("session scope: more dispatches than the session limit adds the +N more line", () => {
+  const dispatches = Array.from({ length: 11 }, (_, i) => dispatch({ childID: `c${i + 1}`, tokens: tokens({ input: i + 1 }) }))
+  const j1 = job({ job: 1, rows: [row("low"), row("medium"), row("high"), row("orch"), row("total", stats({ n: 11 }))] })
+  const text = renderAssessFacts({ kind: "session", session: session({ jobs: [] }), inputs: [input(j1, dispatches)] })
+
+  assert.equal(dispatchLines(text).length, 10)
+  assert.ok(text.includes("+1 more dispatches, 1 in / 0 out"))
+  assert.ok(text.includes("Dispatch list truncated: showing 10 of 11."))
+  assertClean(text)
+})
+
 test("computeNumbers: orchestrator token and cost shares", () => {
   const report = job({
     rows: [
@@ -234,6 +252,23 @@ test("computeNumbers: orchestrator token and cost shares", () => {
   const numbers = computeNumbers(jobFacts(report, []))
   assert.equal(numbers.tokenShare, 0.25)
   assert.equal(numbers.costShare, 0.25)
+})
+
+test("a non-finite orchestrator token share renders n/a rather than a number", () => {
+  const report = job({
+    rows: [
+      row("low"),
+      row("medium"),
+      row("high"),
+      row("orch", stats({ tokens: tokens({ input: Number.POSITIVE_INFINITY }) })),
+      row("total", stats({ tokens: tokens({ input: 4 }) })),
+    ],
+  })
+  const text = renderAssessFacts(jobFacts(report, []))
+  assert.ok(text.includes("- Orchestrator token share: n/a"))
+  assert.ok(!text.includes("- Orchestrator token share: NaN%"))
+  assert.ok(!text.includes("- Orchestrator token share: Infinity%"))
+  assertClean(text)
 })
 
 test("computeNumbers: cost share is n/a unless both costs are exact/partial and total usd > 0", () => {

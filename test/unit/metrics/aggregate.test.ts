@@ -250,6 +250,12 @@ test("orchStats: otherwise exact with cost or 0, and busyMs is the duration", ()
   assert.deepEqual(orchStats(usage({ steps: 1, cost: undefined })).cost, { usd: 0, state: "exact" })
 })
 
+test("orchStats: undefined cost with some unpriced steps falls back to 0 and is partial", () => {
+  const s = orchStats(usage({ steps: 2, unpricedSteps: 1, cost: undefined }))
+  assert.deepEqual(s.cost, { usd: 0, state: "partial" })
+  assert.equal(s.n, 2)
+})
+
 // ---- job report ----------------------------------------------------------------------------------------------
 
 test("jobReport: rows are low, medium, high, orch, total", () => {
@@ -425,6 +431,29 @@ test("sessionReport: job lines follow input order with each job's total row", ()
   assert.equal(report.jobs[1].job, 2)
   assert.deepEqual(report.jobs[0].total, jobs[0].rows.find((r) => r.key === "total")!.stats)
   assert.equal(report.orchTruncated, true)
+})
+
+test("sessionReport: a job line for an unlabelled job omits the label field", () => {
+  const unlabelled = jobReport(marker({ job: 4, start: 0, end: 1000 }), [], usage(), {
+    reconciled: 0,
+    orchTruncated: false,
+    now: 0,
+  })
+  const report = sessionReport("s", [unlabelled], undefined, { orchTruncated: false })
+  assert.equal("label" in report.jobs[0], false)
+  assert.equal(report.jobs[0].job, 4)
+})
+
+test("sessionReport: a job line for an open job omits the end field", () => {
+  const open = jobReport(marker({ job: 3, start: 1000, status: "open" }), [], usage(), {
+    reconciled: 0,
+    orchTruncated: false,
+    now: 5000,
+  })
+  const report = sessionReport("s", [open], undefined, { orchTruncated: false })
+  assert.equal("end" in report.jobs[0], false)
+  assert.equal(report.jobs[0].status, "open")
+  assert.equal(report.jobs[0].start, 1000)
 })
 
 // ---- inputs are never mutated --------------------------------------------------------------------------------

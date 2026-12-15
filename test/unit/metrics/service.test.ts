@@ -163,6 +163,17 @@ test("latest with no job renders the not-found text", async () => {
   assert.equal(text, "No jobs recorded for this session yet. Metrics appear once the orchestrator has started a job.")
 })
 
+test("latest with no job renders not-found without reading the session children", async () => {
+  const f = fixture()
+  const source = makeSource({
+    children: async () => {
+      throw new Error("children should not be read for a missing job")
+    },
+  })
+  const text = await metrics(f, source).report({ kind: "latest" }, SESSION)
+  assert.equal(text, "No jobs recorded for this session yet. Metrics appear once the orchestrator has started a job.")
+})
+
 test("latest renders the table header, every tier row and the legend", async () => {
   const f = fixture()
   await closedJob(f, SESSION, 100, 200)
@@ -232,6 +243,39 @@ test("a deleted child is skipped", async () => {
   assert.ok(text.includes("| **total** | 1 | 0 | 0 |"), text)
 })
 
+test("a job with no children renders an all-zero report", async () => {
+  const f = fixture()
+  await closedJob(f, SESSION, 100, 200)
+  const text = await metrics(f, makeSource()).report({ kind: "latest" }, SESSION)
+  // An empty tier renders "-" in every numeric cell; the total row carries the zero counts.
+  assert.ok(text.includes("| low | - | - | - | - | - | - | - | - | - | - |"), text)
+  assert.ok(text.includes("| medium | - | - | - | - | - | - | - | - | - | - |"), text)
+  assert.ok(text.includes("| high | - | - | - | - | - | - | - | - | - | - |"), text)
+  assert.ok(text.includes("| **total** | 0 | 0 | 0 | **0m00s wall** |"), text)
+})
+
+test("a running child skips its final text and is counted as running", async () => {
+  const f = fixture()
+  await closedJob(f, SESSION, 100, 200, ["c1"])
+  const textReads: string[] = []
+  const source = makeSource({
+    childMap: new Map<string, ChildInfo | undefined>([
+      // No outcome and no usable idle after busy: the child is still running.
+      ["c1", childInfo("c1", { agent: "complexity-low", busy: 110, created: 105 })],
+    ]),
+    finalText: async (id) => {
+      textReads.push(id)
+      return "DONE: too early"
+    },
+  })
+
+  const text = await metrics(f, source).report({ kind: "latest" }, SESSION)
+
+  assert.deepEqual(textReads, [])
+  assert.ok(text.includes("1 dispatch(es) still running: counted in n, not in busy."), text)
+  assert.ok(text.includes("| **total** | 1 | 0 | 0 | **0m00s wall** |"), text)
+})
+
 test("reconcile attributes a child that was not attached", async () => {
   const f = fixture()
   await closedJob(f, SESSION, 100, 200)
@@ -273,6 +317,13 @@ test("an incomplete step read marks the report as truncated", async () => {
   const text = await metrics(f, source).report({ kind: "latest" }, SESSION)
   assert.ok(text.includes("older orchestrator steps are no longer visible"), text)
   assert.ok(text.includes("| orch | - | - | - | ≥"), text)
+})
+
+test("job <n> for a job number that does not exist renders the not-found text", async () => {
+  const f = fixture()
+  await closedJob(f, SESSION, 100, 200)
+  const text = await metrics(f, makeSource()).report({ kind: "job", job: 9 }, SESSION)
+  assert.equal(text, "Job 9 was not found in this session.")
 })
 
 // ---- session reports ----------------------------------------------------------------------------------------
@@ -318,6 +369,23 @@ test("a session with no jobs renders the not-found text", async () => {
   const f = fixture()
   const text = await metrics(f, makeSource()).report({ kind: "session" }, SESSION)
   assert.equal(text, "No jobs recorded for this session yet. Metrics appear once the orchestrator has started a job.")
+})
+
+test("a session scope for a session id with no jobs renders the not-found text", async () => {
+  const f = fixture()
+  const text = await metrics(f, makeSource()).report({ kind: "session", sessionID: "ses_missing" }, SESSION)
+  assert.equal(text, "No jobs recorded for session ses_missing.")
+})
+
+test("an orchestrator step outside the only job window contributes to the other row", async () => {
+  const f = fixture(300)
+  await closedJob(f, SESSION, 100, 200)
+  // Created at 50: before the single job's [100, 200] window.
+  const source = makeSource({ allSteps: [orchestratorStep(50)] })
+
+  const text = await metrics(f, source).report({ kind: "session" }, SESSION)
+
+  assert.ok(text.includes("| other | 1 | 0 | 0 |"), text)
 })
 
 // ---- debug --------------------------------------------------------------------------------------------------

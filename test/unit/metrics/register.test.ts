@@ -496,6 +496,30 @@ test("self-assessment delivers the marker, rubric and facts for an accepted argu
   }
 })
 
+test("a self-assessment report error becomes a single Metrics could not be computed line", async () => {
+  const session = makeSession()
+  session.list = async () => {
+    throw new Error("boom\nsecond line")
+  }
+  const h = await setup({ session })
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_a")
+    const command = addedAssessCommand(h.command)
+    await assert.doesNotReject(() =>
+      command.execute({ sessionID: "ses_a", prompt: { text: "" }, delivery: "queue" }),
+    )
+    assert.equal(h.session.recorded.length, 1)
+    const text = h.session.recorded[0].text
+    assert.ok(text.startsWith(RELAY_PREFIX), text)
+    const body = text.slice(RELAY_PREFIX.length)
+    assert.ok(body.startsWith("Metrics could not be computed: "), body)
+    assert.ok(body.includes("boom second line"), body)
+    assert.equal(body.split("\n").length, 1)
+  } finally {
+    await h.dispose()
+  }
+})
+
 test("a bad self-assessment argument delivers the usage message through the relay, without the assessment marker", async () => {
   const h = await setup()
   try {

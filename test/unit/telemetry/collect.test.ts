@@ -236,6 +236,22 @@ test("watchTelemetry skips malformed and unrelated events", async () => {
   assert.equal(records[0].kind, "failure")
 })
 
+test("an unrecognized event type with a valid sessionID produces no record", async () => {
+  const controller = new AbortController()
+  const { sink, records } = makeSink()
+  const sleeps: number[] = []
+  const port = makeEventPort([{ events: [event("session.updated", { sessionID: "s" }, 1)] }])
+
+  await watchTelemetry(
+    port as unknown as Plugin.Context["event"],
+    sink,
+    controller.signal,
+    makeDeps(controller, sleeps, 1),
+  )
+
+  assert.equal(records.length, 0)
+})
+
 test("watchTelemetry resubscribes with exponential backoff and stops on abort", async () => {
   const controller = new AbortController()
   const { sink } = makeSink()
