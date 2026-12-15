@@ -109,6 +109,8 @@ Model ids use OpenCode's own form, `provider/model` with an optional `#variant`.
 | `backoff` | no | Per-tier retry ladder for rate-limit and quota failures, for example `{ "low": "short", "medium": "standard", "high": "long" }`. A missing tier is `standard`. See [Quota backoff](#quota-backoff). |
 | `onBackoffExpire` | no | What the orchestrator does after a **Quota stop** (the ladder ran out, or a provider wait was longer than the level's last step), per tier: `ask` (default) prints a new plan and asks you to wait, stop or scale up; `loop` re-dispatches the same task by itself with no cap, for unattended runs. For example `{ "low": "loop", "medium": "ask", "high": "ask" }`. A missing tier is `ask`. See [Quota backoff](#quota-backoff). |
 | `telemetry` | no | Off by default. `true` keeps a small debug log of failures in the plugin's storage; the object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. See [Debug log (optional)](#debug-log-optional). |
+| `maxEscalations` | no | Max escalations per task before the orchestrator reports it blocked. Default 2. |
+| `maxParallel` | no | Cap on how many independent tasks are dispatched in parallel. Default: no cap. |
 
 Unknown options and malformed option values are errors, so a mistake in the configuration shape cannot pass silently. Model ids are not checked at startup, so a mistyped id shows up as a failed dispatch the first time that tier runs.
 

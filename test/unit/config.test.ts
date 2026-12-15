@@ -268,3 +268,60 @@ test("an existing options object without onBackoffExpire still parses (backward 
   if (result.ok) assert.deepEqual(result.config.onBackoffExpire, askEverywhere)
 })
 
+// ---- maxEscalations and maxParallel -----------------------------------------------------------------------
+
+test("maxEscalations defaults to 2 and maxParallel defaults to undefined when absent", () => {
+  const result = parseOptions(good)
+  assert.ok(result.ok)
+  if (result.ok) {
+    assert.equal(result.config.maxEscalations, 2)
+    assert.equal(result.config.maxParallel, undefined)
+  }
+})
+
+test("maxEscalations and maxParallel honour valid positive integers", () => {
+  const result = parseOptions({ ...good, maxEscalations: 5, maxParallel: 3 })
+  assert.ok(result.ok)
+  if (result.ok) {
+    assert.equal(result.config.maxEscalations, 5)
+    assert.equal(result.config.maxParallel, 3)
+  }
+})
+
+test("maxEscalations rejects anything that is not a positive integer", () => {
+  for (const value of [0, -1, 2.5, "3", true, null, []]) {
+    const result = parseOptions({ ...good, maxEscalations: value })
+    assert.ok(!result.ok, `expected failure for ${JSON.stringify(value)}`)
+    if (!result.ok) assert.deepEqual(result.errors, ["maxEscalations must be a positive integer (>= 1)"])
+  }
+})
+
+test("maxParallel rejects anything that is not a positive integer", () => {
+  for (const value of [0, -1, 2.5, "3", true, null, []]) {
+    const result = parseOptions({ ...good, maxParallel: value })
+    assert.ok(!result.ok, `expected failure for ${JSON.stringify(value)}`)
+    if (!result.ok) assert.deepEqual(result.errors, ["maxParallel must be a positive integer (>= 1)"])
+  }
+})
+
+test("maxEscalations is listed among the valid options", () => {
+  const result = parseOptions({ ...good, bogus: true })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.match(result.errors[0], /valid options: .*\bmaxEscalations\b/)
+})
+
+test("maxParallel is listed among the valid options", () => {
+  const result = parseOptions({ ...good, bogus: true })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.match(result.errors[0], /valid options: .*\bmaxParallel\b/)
+})
+
+test("an existing options object without maxEscalations or maxParallel still parses (backward compatible)", () => {
+  const result = parseOptions({ ...good, telemetry: true })
+  assert.ok(result.ok)
+  if (result.ok) {
+    assert.equal(result.config.maxEscalations, 2)
+    assert.equal(result.config.maxParallel, undefined)
+  }
+})
+

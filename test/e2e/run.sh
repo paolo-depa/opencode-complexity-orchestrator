@@ -274,7 +274,7 @@ main() {
   printf 'from wc import count_words\n\ndef test_basic():\n    assert count_words("a b c") == 3\n' > test_wc.py
   cat > opencode.jsonc <<EOC
 { "\$schema": "https://opencode.ai/config.json",
-  "plugins": [ { "package": "$CHECKOUT", "options": { "models": { "low": "$CX_LOW", "medium": "$CX_MEDIUM", "high": "$CX_HIGH" } } } ] }
+  "plugins": [ { "package": "$CHECKOUT", "options": { "models": { "low": "$CX_LOW", "medium": "$CX_MEDIUM", "high": "$CX_HIGH" }, "maxEscalations": 3, "maxParallel": 2 } } ] }
 EOC
   git add -A && git commit -qm init
 

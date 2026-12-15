@@ -153,7 +153,7 @@ test("Quota stop ask mode offers wait, stop and scale up, and no scale up for hi
   assert.match(prompt, /\*\*stop\*\* \(end the task or the job\)/)
   assert.match(prompt, /\*\*scale up\*\*/)
   assert.match(prompt, /NOT offered for a high task, which has no upper tier/)
-  assert.match(prompt, /limit of two escalations per task/)
+  assert.match(prompt, /limit of 2 escalations per task/)
 })
 
 test("Quota stop ask mode waits for every in-flight dispatch and asks once for all stopped tasks", () => {
@@ -188,4 +188,17 @@ test("orchestrator prompt for a default config stays at or below the size budget
   const prompt = orchestratorPrompt(config())
   // Measured 9551 chars after the token cuts; 5% headroom rounded to the nearest 100 is 10000.
   assert.ok(prompt.length <= 10000, `orchestrator prompt is ${prompt.length} chars, budget is 10000`)
+})
+
+test("maxEscalations is reflected in the Step 4 escalation limit and the Quota stop scale-up choice", () => {
+  const prompt = orchestratorPrompt(config({ maxEscalations: 5 }))
+  assert.match(prompt, /at most 5 times/)
+  assert.match(prompt, /limit of 5 escalations per task/)
+})
+
+test("maxParallel is absent from the default prompt and added when configured", () => {
+  const defaultPrompt = orchestratorPrompt(config())
+  assert.doesNotMatch(defaultPrompt, /Run at most/)
+  const cappedPrompt = orchestratorPrompt(config({ maxParallel: 3 }))
+  assert.match(cappedPrompt, /Run at most 3 tasks in parallel/)
 })

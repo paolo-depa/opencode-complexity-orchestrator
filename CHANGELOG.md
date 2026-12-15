@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+### Added
+- The `maxEscalations` option: the maximum number of escalations per task before the orchestrator reports it blocked (default 2).
+- The `maxParallel` option: a cap on how many independent tasks are dispatched in parallel (default: no cap).
+
 ## [0.1.2] - 2026-12-08
 
 ### Changed

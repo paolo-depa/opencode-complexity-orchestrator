@@ -17,12 +17,14 @@ export interface Config {
   overrides: Partial<Record<Complexity, string>>
   backoff: Record<Complexity, BackoffLevel>
   onBackoffExpire: Record<Complexity, ExpiryAction>
+  maxEscalations: number
+  maxParallel: number | undefined
   telemetry: boolean
 }
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] }
 
-const OPTION_KEYS = ["models", "overrides", "backoff", "onBackoffExpire", "telemetry"]
+const OPTION_KEYS = ["models", "overrides", "backoff", "onBackoffExpire", "maxEscalations", "maxParallel", "telemetry"]
 
 const TELEMETRY_KEYS = ["replies"]
 
@@ -34,6 +36,13 @@ const DEFAULT_ON_BACKOFF_EXPIRE: Record<Complexity, ExpiryAction> = { low: "ask"
 
 function isExpiryAction(value: unknown): value is ExpiryAction {
   return (EXPIRY_ACTIONS as readonly unknown[]).includes(value)
+}
+
+// `undefined` means the key is absent, so the default applies. Any other non-integer, non-number or value < 1 is an error.
+function parsePositiveInt(value: unknown, name: string): { value: number } | { error: string } | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1) return { value }
+  return { error: `${name} must be a positive integer (>= 1)` }
 }
 
 export function parseModel(spec: unknown): ModelRef | string {
@@ -134,6 +143,14 @@ export function parseOptions(options: unknown): ParseResult {
           isExpiryAction(value) ? { value } : { error: `onBackoffExpire.${tierKey} must be "ask" or "loop"` }, errors)),
   }
 
+  const parsedMaxEscalations = parsePositiveInt(input.maxEscalations, "maxEscalations")
+  if (parsedMaxEscalations !== undefined && "error" in parsedMaxEscalations) errors.push(parsedMaxEscalations.error)
+  const maxEscalations = parsedMaxEscalations !== undefined && "value" in parsedMaxEscalations ? parsedMaxEscalations.value : 2
+
+  const parsedMaxParallel = parsePositiveInt(input.maxParallel, "maxParallel")
+  if (parsedMaxParallel !== undefined && "error" in parsedMaxParallel) errors.push(parsedMaxParallel.error)
+  const maxParallel = parsedMaxParallel !== undefined && "value" in parsedMaxParallel ? parsedMaxParallel.value : undefined
+
   // `true` or any valid object turns the debug log on. The object form (`{ "replies": ... }`) is how the log
   // used to be enabled; `replies` is still accepted for compatibility but has no effect.
   let telemetry = false
@@ -157,5 +174,5 @@ export function parseOptions(options: unknown): ParseResult {
 
   if (errors.length > 0) return { ok: false, errors }
   const complete = models as Record<Complexity, ModelRef>
-  return { ok: true, config: { models: complete, overrides, backoff, onBackoffExpire, telemetry } }
+  return { ok: true, config: { models: complete, overrides, backoff, onBackoffExpire, maxEscalations, maxParallel, telemetry } }
 }
