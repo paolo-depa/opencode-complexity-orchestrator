@@ -38,6 +38,7 @@ export type IamhereParse =
 // ---- Text cleaning ------------------------------------------------------------------------------------------
 
 /** Quotes, control characters and Markdown/inline markup that would break the one-line view. */
+// oxlint-disable-next-line no-control-regex, no-useless-escape -- the class must strip control characters, and the bracket escapes keep `[]` literal inside it.
 const MARKUP = /[\u0000-\u001f\u007f`*_~|\\<>\[\]]/g
 
 /** Plain single-line text: `"` becomes `'`, markup becomes spaces, runs of whitespace collapse. */

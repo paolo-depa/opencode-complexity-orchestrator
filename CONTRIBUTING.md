@@ -12,12 +12,15 @@ npm ci
 
 ## Checks
 
-Run both before opening a pull request:
+Run all three before opening a pull request:
 
 ```sh
-npm test            # unit tests, no OpenCode or network needed
+npm run lint        # oxlint, no OpenCode or network needed
 npm run typecheck
+npm test            # unit tests, no OpenCode or network needed
 ```
+
+The linter is oxlint with its default correctness rules; `.oxlintrc.json` raises them to errors and turns off two rules that do not fit the test fakes.
 
 `npm test` runs every file under `test/unit/` through `node --test`. A single file runs the same way, for example:
 

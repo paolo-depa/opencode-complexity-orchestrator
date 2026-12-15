@@ -299,11 +299,12 @@ The orchestrator's description ends with `[build xxxxxxxx]`, a hash of the plugi
 
 ```sh
 npm install
+npm run lint        # oxlint, no OpenCode or network needed
 npm test            # unit tests, no OpenCode or network needed
 npm run typecheck
 ```
 
-`@opencode/plugin` is a development-only dependency used for types; the plugin imports it with `import type` and has no runtime dependencies. `test/unit/load.test.ts` guards that rule: it loads the plugin from a copy of `src/` with no `node_modules` and checks that every import is a `node:` builtin or a relative file.
+`@opencode/plugin` is a development-only dependency used for types; the plugin imports it with `import type` and has no runtime dependencies. `test/unit/load.test.ts` guards that rule: it loads the plugin from a copy of `src/` with no `node_modules` and checks that every import is a `node:` builtin or a relative file. `oxlint` is also development-only; `.oxlintrc.json` holds its rules.
 
 A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results. It also loads the `maxEscalations`/`maxParallel` options in the scratch config and exercises `/metrics save` and `/iamhere` through the server's command API.
 

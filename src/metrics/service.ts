@@ -50,6 +50,7 @@ function isChildRunning(info: ChildInfo): boolean {
 /** Runs `fn` over `items` with at most `limit` calls in flight; the results keep the input order. */
 async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   if (items.length === 0) return []
+  // oxlint-disable-next-line no-new-array -- the generic states the element type, and the workers fill every index.
   const results = new Array<R>(items.length)
   const workers = Math.min(Math.max(1, limit), items.length)
   let next = 0

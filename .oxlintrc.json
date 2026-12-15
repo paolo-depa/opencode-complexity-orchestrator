@@ -1,0 +1,14 @@
+{
+  "categories": {
+    "correctness": "error"
+  },
+  "overrides": [
+    {
+      "files": ["test/**/*.test.ts"],
+      "rules": {
+        "require-yield": "off",
+        "unicorn/no-useless-fallback-in-spread": "off"
+      }
+    }
+  ]
+}

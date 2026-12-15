@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file, following [
 ## [Unreleased]
 
 ### Added
+- A lint check: `npm run lint` runs oxlint over `src/` and `test/`, and CI runs it before the typecheck.
 - The `maxEscalations` option: the maximum number of escalations per task before the orchestrator reports it blocked (default 2).
 - The `maxParallel` option: a cap on how many independent tasks are dispatched in parallel (default: no cap).
 - The `/metrics save [scope] <path>` command: writes the job or session report to a file and confirms in chat.
