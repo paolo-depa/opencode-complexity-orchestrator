@@ -9,6 +9,9 @@
 # the server's command API, because `opencode run` does not execute plugin commands in this
 # build. Each call costs one orchestrator turn: about four orchestrator turns in total.
 # Step 5 runs /self-assessment (and a bad argument) the same way: two more orchestrator turns.
+# Step 6 runs /metrics save (a good target and a bad one) the same way: two more orchestrator
+# turns. Step 7 runs /iamhere: one more orchestrator turn. In total the steps spend about
+# nine orchestrator turns.
 # Before spending tokens it checks that the running server loads THIS checkout by
 # comparing the orchestrator's [build ...] id with the files on disk; if they differ it
 # suggests pointing the plugin entry at this checkout.
@@ -256,6 +259,7 @@ main() {
   WORK=$(mktemp -d -t cx-e2e-XXXXXX)
   TITLE="cx-e2e-$$"
   FAILS=0
+  SAVE_TARGET=""
   ok()   { echo "  ok    $1"; }
   fail() { echo "  FAIL  $1"; FAILS=$((FAILS+1)); }
   cleanup() {
@@ -265,6 +269,9 @@ main() {
     rm -rf "$WORK"
     rm -f "$(dirname "$WORK")/$TITLE".step*.log
     rm -f "$(dirname "$WORK")/$TITLE".step4*.log
+    rm -f "$(dirname "$WORK")/$TITLE".step6*.log
+    rm -f "$(dirname "$WORK")/$TITLE".step7*.log
+    if [ -n "$SAVE_TARGET" ]; then rm -f "$SAVE_TARGET"; fi
   }
   trap cleanup EXIT
 
@@ -472,8 +479,60 @@ print(sum(1 for s in data if isinstance(s, dict) and isinstance(s.get('agent'), 
   metrics_assistant "$LOG5B" | grep -Fq 'Usage: /self-assessment' && ok "step 5: the orchestrator relays the usage line" || fail "step 5: the orchestrator did not relay the usage line"
   echo "note: the assessment is model text; the checks only look for its required headings"
 
+  echo "== step 6: /metrics save writes the report to a file and reports a bad target"
+  echo "note: this step costs two orchestrator turns"
+  SAVE_TARGET="$(dirname "$WORK")/$TITLE.save.md"
+  metrics_run "$SID" "save job 1 $SAVE_TARGET" "$WORK/../$TITLE.step6.log"
+  LOG6="$WORK/../$TITLE.step6.log"
+  if [ -s "$SAVE_TARGET" ]; then
+    ok "step 6: /metrics save wrote a non-empty file"
+  else
+    fail "step 6: /metrics save did not write $SAVE_TARGET"
+  fi
+  grep -Fq '| tier | n | esc | fail |' "$SAVE_TARGET" 2>/dev/null && ok "step 6: the saved report has the table header" || fail "step 6: the saved report has no table header"
+  metrics_assistant "$LOG6" | grep -Fq 'Saved' && ok "step 6: the save is confirmed in chat" || fail "step 6: no 'Saved' confirmation"
+  metrics_assistant "$LOG6" | grep -Fq "$SAVE_TARGET" && ok "step 6: the confirmation names the target path" || fail "step 6: the confirmation does not name the target path"
+  if metrics_assistant "$LOG6" | grep -Fq '[complexity-orchestrator metrics]'; then
+    fail "step 6: the metrics marker leaked into the output"
+  else
+    ok "step 6: the marker was not relayed"
+  fi
+  metrics_run "$SID" "save job 1 $(dirname "$WORK")/$TITLE-nodir/x.md" "$WORK/../$TITLE.step6.bad.log"
+  LOG6B="$WORK/../$TITLE.step6.bad.log"
+  metrics_assistant "$LOG6B" | grep -Fq 'Metrics could not be computed:' && ok "step 6: a bad target reports the failure in chat" || fail "step 6: no 'Metrics could not be computed:' for a bad target"
+
+  echo "== step 7: /iamhere renders the plan deterministically with exactly one you-are-here marker"
+  echo "note: this step costs one orchestrator turn (a tool call, then the relay)"
+  metrics_run "$SID" "" "$WORK/../$TITLE.step7.log" iamhere
+  LOG7="$WORK/../$TITLE.step7.log"
+  metrics_synthetic "$LOG7" | head -n 1 | grep -Fq '[complexity-orchestrator iamhere]' && ok "step 7: the message starts with the iamhere marker" || fail "step 7: the message does not start with the marker"
+  metrics_synthetic "$LOG7" | grep -Fq 'complexity_iamhere' && ok "step 7: the posted rubric names the plan tool" || fail "step 7: the rubric does not name the plan tool"
+  metrics_assistant "$LOG7" | grep -Eq '^\*\*job 1\*\*( ".*")? · (open|closed|abandoned)$' && ok "step 7: the plugin's job header is relayed" || fail "step 7: no '**job 1** ... · <status>' header"
+  metrics_assistant "$LOG7" | awk 'NF { print; exit }' | grep -Eq '^\*\*job 1\*\*' && ok "step 7: nothing was said before the header" || fail "step 7: text before the header"
+  if [ "$(metrics_assistant "$LOG7" | grep -Fic 'you are here')" = 1 ] && metrics_assistant "$LOG7" | grep -Eq '^- ▲ \*\*you are here\*\* · (.+ (running|stopped)|next: wave [0-9]+|all tasks done)$'; then
+    ok "step 7: exactly one well-formed you-are-here line"
+  else
+    fail "step 7: not exactly one well-formed you-are-here line"
+  fi
+  TASK_LINES=$(metrics_assistant "$LOG7" | grep -Ec '^- wave [0-9]+ · [A-Za-z0-9.-]+ (low|medium|high) (✓|●|○|⊘|→(low|medium|high)) ')
+  if [ "${TASK_LINES:-0}" -ge 3 ]; then ok "step 7: $TASK_LINES task lines with a tier and a status mark"; else fail "step 7: fewer than 3 well-formed task lines (got ${TASK_LINES:-0})"; fi
+  metrics_assistant "$LOG7" | grep -Eq '✓|●|○|⊘|→' && ok "step 7: the view has a status mark" || fail "step 7: no status mark in the view"
+  if metrics_assistant "$LOG7" | grep -Ev '^$|^\*\*job 1\*\*|^- |^Could not see:' | grep -q .; then
+    fail "step 7: text other than the header, bullets and a Could not see line"
+  else
+    ok "step 7: only the rendering (and at most a Could not see line) was relayed"
+  fi
+  if metrics_assistant "$LOG7" | grep -Fq '```'; then fail "step 7: the view was wrapped in a code block"; else ok "step 7: no code block"; fi
+  if metrics_assistant "$LOG7" | grep -Fq '[complexity-orchestrator iamhere]'; then
+    fail "step 7: the iamhere marker leaked into the output"
+  else
+    ok "step 7: the marker was not relayed"
+  fi
+  if metrics_assistant "$LOG7" | grep -Fq 'complexity_iamhere'; then fail "step 7: the tool name leaked into the output"; else ok "step 7: the tool name was not relayed"; fi
+
   echo
   if [ "$FAILS" != 0 ]; then echo "== step 1 output"; head -60 "$LOG1"; echo "== step 2 output"; head -60 "$LOG2"; echo "== step 4 output"; head -60 "$LOG4"; head -60 "$LOG4S"; head -60 "$LOG4J1"; head -60 "$LOG4JX"; echo "== step 5 output"; head -60 "$LOG5"; head -20 "$LOG5B"; fi
+  if [ "$FAILS" != 0 ]; then echo "== step 6 output"; head -60 "${LOG6:-}"; head -20 "${LOG6B:-}"; echo "== step 7 output"; head -60 "${LOG7:-}"; fi
   [ "$FAILS" = 0 ] && echo "PASS" || echo "FAIL ($FAILS)"
   exit $((FAILS>0))
 }

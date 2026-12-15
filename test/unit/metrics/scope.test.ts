@@ -20,6 +20,13 @@ test("parseScope accepts every documented form", () => {
     ["debug", { ok: true, scope: { kind: "debug" } }],
     ["debug 5", { ok: true, scope: { kind: "debug", limit: 5 } }],
     ["/metrics debug 7", { ok: true, scope: { kind: "debug", limit: 7 } }],
+    ["save out.md", { ok: true, save: { scope: { kind: "latest" }, path: "out.md" } }],
+    ["/metrics save job 3 out.md", { ok: true, save: { scope: { kind: "job", job: 3 }, path: "out.md" } }],
+    ["/metrics save session out.md", { ok: true, save: { scope: { kind: "session" }, path: "out.md" } }],
+    [
+      "/metrics save session ses_x out.md",
+      { ok: true, save: { scope: { kind: "session", sessionID: "ses_x" }, path: "out.md" } },
+    ],
   ]
   for (const [input, expected] of cases) {
     assert.deepEqual(parseScope(input), expected, `input: ${JSON.stringify(input)}`)
@@ -40,6 +47,9 @@ test("parseScope rejects bad input with the exact usage message", () => {
     "debug x",
     "debug 0",
     "debug 1 2",
+    "save",
+    "save job 3",
+    "save out.md extra",
   ]
   for (const input of bad) {
     const parsed = parseScope(input)

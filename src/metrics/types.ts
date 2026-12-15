@@ -254,6 +254,7 @@ export type ReportScopeParse =
 
 export type ScopeParse =
   | { readonly ok: true; readonly scope: MetricsScope }
+  | { readonly ok: true; readonly save: { readonly scope: ReportScope; readonly path: string } }
   | { readonly ok: false; readonly message: string }
 
 // ---- /self-assessment facts ---------------------------------------------------------------------------------

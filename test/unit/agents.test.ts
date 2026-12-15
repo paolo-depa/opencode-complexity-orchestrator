@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { buildAgents, buildSetupNeeded } from "../../src/agents.ts"
 import { parseOptions } from "../../src/config.ts"
-import { AGENT_IDS, BASE_POLICY, JOB_TOOL } from "../../src/permissions.ts"
+import { AGENT_IDS, BASE_POLICY, JOB_TOOL, IAMHERE_TOOL } from "../../src/permissions.ts"
 
 function config(extra: Record<string, unknown> = {}) {
   const result = parseOptions({ models: { low: "acme/small", medium: "acme/mid", high: "acme/strong" }, ...extra })
@@ -48,8 +48,12 @@ test("the orchestrator denies shell but adds no web, generation or credential ru
   assert.ok(!rules.some((r) => r.action === "read" && r.effect === "deny"), "credential reads")
 })
 
-test("every tier gets the base policy and the job-tool deny, and nothing else", () => {
-  const expected = [...BASE_POLICY, { action: JOB_TOOL, resource: "*", effect: "deny" }]
+test("every tier gets the base policy and the plugin-tool denies, and nothing else", () => {
+  const expected = [
+    ...BASE_POLICY,
+    { action: JOB_TOOL, resource: "*", effect: "deny" },
+    { action: IAMHERE_TOOL, resource: "*", effect: "deny" },
+  ]
   for (const tier of buildAgents(config(), "x").slice(1)) assert.deepEqual(tier.permissions, expected, tier.id)
 })
 
@@ -150,6 +154,21 @@ test("every worker tier denies the job tool", () => {
 test("the orchestrator may call the job tool", () => {
   const rules = buildAgents(config(), "x")[0].permissions
   assert.ok(!rules.some((r) => r.action === JOB_TOOL && r.effect === "deny"))
+})
+
+test("the iamhere tool name is stable", () => {
+  assert.equal(IAMHERE_TOOL, "complexity_iamhere")
+})
+
+test("every worker tier denies the iamhere tool", () => {
+  for (const tier of buildAgents(config(), "x").slice(1)) {
+    assert.ok(tier.permissions.some((r) => r.action === IAMHERE_TOOL && r.resource === "*" && r.effect === "deny"), tier.id)
+  }
+})
+
+test("the orchestrator may call the iamhere tool", () => {
+  const rules = buildAgents(config(), "x")[0].permissions
+  assert.ok(!rules.some((r) => r.action === IAMHERE_TOOL && r.effect === "deny"))
 })
 
 test("the setup-needed agent denies the job tool", () => {

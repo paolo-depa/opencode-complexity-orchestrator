@@ -5,7 +5,8 @@
 import type { ReportScopeParse, ScopeParse } from "./types.ts"
 
 /** The one-line help printed for any `/metrics` argument that does not parse. */
-export const USAGE = "Usage: /metrics | /metrics job <n> | /metrics session [id] | /metrics debug [n]"
+export const USAGE =
+  "Usage: /metrics | /metrics job <n> | /metrics session [id] | /metrics debug [n] | /metrics save [scope] <path>"
 
 /** The one-line help printed for any `/self-assessment` argument that does not parse. */
 export const ASSESS_USAGE = "Usage: /self-assessment | /self-assessment job <n> | /self-assessment session [id]"
@@ -50,6 +51,14 @@ export function parseScope(text: string): ScopeParse {
     if (tokens.length === 1) return { ok: true, scope: { kind: "debug" } }
     const limit = tokens.length === 2 ? positiveInt(tokens[1]) : undefined
     return limit === undefined ? { ok: false, message: USAGE } : { ok: true, scope: { kind: "debug", limit } }
+  }
+  if (tokens[0]?.toLowerCase() === "save") {
+    const rest = tokens.slice(1)
+    if (rest.length === 0) return { ok: false, message: USAGE }
+    const path = rest[rest.length - 1]
+    const parsedScope = parseReportScope(rest.slice(0, -1), USAGE)
+    if (!parsedScope.ok) return { ok: false, message: USAGE }
+    return { ok: true, save: { scope: parsedScope.scope, path } }
   }
   return parseReportScope(tokens, USAGE)
 }

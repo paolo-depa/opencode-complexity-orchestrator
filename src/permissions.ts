@@ -11,6 +11,9 @@ export interface Rule {
 /** The plugin tool that only the orchestrator may call (job start/end markers for metrics). */
 export const JOB_TOOL = "complexity_job" as const
 
+/** The plugin tool that only the orchestrator may call (renders the `/iamhere` plan view). */
+export const IAMHERE_TOOL = "complexity_iamhere" as const
+
 /**
  * The rules the vanilla `build`, `general` and `explore` agents carry (checked with
  * `opencode debug agents`). A plugin that assigns `permissions` replaces the agent's defaults, so it
@@ -27,12 +30,17 @@ const TIER_ORDER = ["low", "medium", "high"] as const satisfies readonly Complex
 
 // Why: ADR 0011 (subagents behave as vanilla agents).
 /**
- * The worker tiers: the host's default base policy plus the job-tool deny. Nothing else: a tier
+ * The worker tiers: the host's default base policy plus the plugin-tool denies. Nothing else: a tier
  * behaves like any OpenCode subagent (the host itself refuses nested subagents at its default
  * depth of 1). The job-tool deny stays because a tier that marked a job would corrupt `/metrics`.
  */
 export function tierPermissions(): Rule[] {
-  return [...BASE_POLICY, { action: JOB_TOOL, resource: "*", effect: "deny" }]
+  return [
+    ...BASE_POLICY,
+    { action: JOB_TOOL, resource: "*", effect: "deny" },
+    // Why: ADR 0015 (deterministic iamhere rendering).
+    { action: IAMHERE_TOOL, resource: "*", effect: "deny" },
+  ]
 }
 
 // Why: ADR 0012 (delegation rules and lean startup).

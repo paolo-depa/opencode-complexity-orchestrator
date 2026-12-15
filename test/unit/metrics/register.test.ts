@@ -1,16 +1,27 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
 import type { Plugin } from "@opencode/plugin"
 import { createJobs } from "../../../src/metrics/jobs.ts"
 import { registerMetrics, type RegisterOptions } from "../../../src/metrics/register.ts"
 import type { StorageEntry, StoragePort, StoredValue } from "../../../src/metrics/types.ts"
 import type { RecordSink, TelemetryRecord } from "../../../src/telemetry/types.ts"
-import { JOB_TOOL } from "../../../src/permissions.ts"
-import { ASSESS_MARKER, assessmentRubric, METRICS_MARKER, metricsRelay } from "../../../src/metrics/messages.ts"
+import { IAMHERE_TOOL, JOB_TOOL } from "../../../src/permissions.ts"
+import {
+  ASSESS_MARKER,
+  assessmentRubric,
+  IAMHERE_MARKER,
+  iamhereRubric,
+  METRICS_MARKER,
+  metricsRelay,
+} from "../../../src/metrics/messages.ts"
 
 type Context = Pick<Plugin.Context, "tool" | "command" | "session" | "model" | "storage" | "event">
 
-const USAGE = "Usage: /metrics | /metrics job <n> | /metrics session [id] | /metrics debug [n]"
+const USAGE = "Usage: /metrics | /metrics job <n> | /metrics session [id] | /metrics debug [n] | /metrics save [scope] <path>"
 
 const RELAY_PREFIX = `${METRICS_MARKER}\n${metricsRelay()}\n\n`
 const ASSESS_USAGE = "Usage: /self-assessment | /self-assessment job <n> | /self-assessment session [id]"
@@ -230,6 +241,18 @@ function addedAssessCommand(domain: EditorDomain): Record<string, any> {
   return command as Record<string, any>
 }
 
+function addedIamhereCommand(domain: EditorDomain): Record<string, any> {
+  const command = domain.added.find((definition) => (definition as { name?: unknown }).name === "iamhere")
+  assert.ok(command !== undefined, "command iamhere was not registered")
+  return command as Record<string, any>
+}
+
+function addedIamhereTool(domain: EditorDomain): Record<string, any> {
+  const tool = domain.added.find((definition) => (definition as { name?: unknown }).name === IAMHERE_TOOL)
+  assert.ok(tool !== undefined, `tool ${IAMHERE_TOOL} was not registered`)
+  return tool as Record<string, any>
+}
+
 // ---- Tool registration --------------------------------------------------------------------------------------
 
 test("the job tool is registered with the expected name, permission and JSON schema", async () => {
@@ -292,6 +315,136 @@ test("a throwing storage never throws out of the tool", async () => {
     const tool = addedTool(h.tool)
     const result = await tool.execute({ action: "start" }, { sessionID: "ses_a" })
     assert.equal(result.content, "")
+  } finally {
+    await h.dispose()
+  }
+})
+
+// ---- Iamhere tool registration ------------------------------------------------------------------------------
+
+test("the iamhere tool is registered with the expected name, permission and JSON schema", async () => {
+  const h = await setup()
+  try {
+    const tool = addedIamhereTool(h.tool)
+    assert.equal(tool.name, IAMHERE_TOOL)
+    assert.equal(tool.options.permission, IAMHERE_TOOL)
+    assert.equal(tool.input.type, "object")
+    assert.deepEqual(tool.input.required, ["tasks"])
+    assert.equal(tool.input.additionalProperties, false)
+    assert.equal(tool.input.properties.tasks.maxItems, 12)
+    assert.equal(tool.input.properties.tasks.items.additionalProperties, false)
+    assert.deepEqual(tool.input.properties.tasks.items.required, ["id", "tier", "status", "goal", "wave"])
+    assert.equal(tool.input.properties.tasks.items.properties.goal.maxLength, 60)
+    assert.equal(tool.input.properties.tasks.items.properties.wave.minimum, 1)
+    assert.equal(tool.input.properties.tasks.items.properties.wave.maximum, 12)
+    assert.deepEqual(tool.input.properties.tasks.items.properties.tier.enum, ["low", "medium", "high"])
+    assert.deepEqual(tool.input.properties.tasks.items.properties.status.enum, [
+      "done",
+      "running",
+      "pending",
+      "blocked",
+      "escalated",
+    ])
+    assert.equal(typeof tool.execute, "function")
+    // One tool transform registration that adds both the job tool and the iamhere tool.
+    assert.equal(h.tool.added.length, 2)
+    assert.equal(h.tool.registrations.length, 1)
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("the iamhere tool renders the latest job for a valid payload", async () => {
+  const h = await setup()
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_a", "alpha")
+    const tool = addedIamhereTool(h.tool)
+    const result = await tool.execute(
+      { tasks: [{ id: "T1", tier: "low", status: "running", goal: "Do it", wave: 1 }] },
+      { sessionID: "ses_a" },
+    )
+    assert.equal(
+      result.content,
+      '**job 1** "alpha" · open\n\n- wave 1 · T1 low ● "Do it"\n- ▲ **you are here** · T1 running',
+    )
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("the iamhere tool shows an unknown header when the session has no job", async () => {
+  const h = await setup()
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_other", "beta")
+    const tool = addedIamhereTool(h.tool)
+    const result = await tool.execute(
+      { tasks: [{ id: "T1", tier: "low", status: "running", goal: "Do it", wave: 1 }] },
+      { sessionID: "ses_a" },
+    )
+    assert.ok(result.content.startsWith("**job ?** · unknown\n\n"), result.content)
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("the iamhere tool rejects invalid input in one line without touching storage", async () => {
+  const cases: unknown[] = [
+    null,
+    {},
+    { tasks: "x" },
+    {
+      tasks: Array.from({ length: 13 }, (_unused, i) => ({
+        id: `T${i}`,
+        tier: "low",
+        status: "done",
+        goal: "x",
+        wave: 1,
+      })),
+    },
+    { tasks: [{ id: "T1", tier: "low", status: "nope", goal: "x", wave: 1 }] },
+  ]
+  for (const input of cases) {
+    const h = await setup()
+    try {
+      const tool = addedIamhereTool(h.tool)
+      h.storage.resetOps()
+      const result = await tool.execute(input, { sessionID: "ses_a" })
+      assert.ok(result.content.startsWith("invalid input: "), result.content)
+      assert.equal(result.content.split("\n").length, 1)
+      assert.deepEqual(h.storage.ops, { get: 0, set: 0, remove: 0, scan: 0 })
+    } finally {
+      await h.dispose()
+    }
+  }
+})
+
+test("the iamhere tool renders the unknown header when storage throws", async () => {
+  const storage = new FakeStorage()
+  storage.throwAll = true
+  const h = await setup({ storage })
+  try {
+    const tool = addedIamhereTool(h.tool)
+    const result = await tool.execute(
+      { tasks: [{ id: "T1", tier: "low", status: "running", goal: "Do it", wave: 1 }] },
+      { sessionID: "ses_a" },
+    )
+    assert.ok(result.content.startsWith("**job ?** · unknown"), result.content)
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("the iamhere tool renders the unknown header without a usable session id", async () => {
+  const h = await setup()
+  try {
+    const tool = addedIamhereTool(h.tool)
+    for (const ctx of [{}, { sessionID: 42 }]) {
+      const result = await tool.execute(
+        { tasks: [{ id: "T1", tier: "low", status: "running", goal: "Do it", wave: 1 }] },
+        ctx,
+      )
+      assert.ok(result.content.startsWith("**job ?** · unknown"), result.content)
+    }
   } finally {
     await h.dispose()
   }
@@ -369,6 +522,81 @@ test("a throwing synthetic delivery does not throw out of self-assessment", asyn
   try {
     const command = addedAssessCommand(h.command)
     await assert.doesNotReject(() => command.execute({ sessionID: "ses_a", prompt: { text: "" }, delivery: "queue" }))
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("the iamhere command is registered", async () => {
+  const h = await setup()
+  try {
+    const command = addedIamhereCommand(h.command)
+    assert.equal(command.name, "iamhere")
+    assert.match(command.description, /\/iamhere/)
+    assert.equal(typeof command.execute, "function")
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("iamhere delivers the marker, rubric and facts for the latest job", async () => {
+  const h = await setup()
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_a")
+    const command = addedIamhereCommand(h.command)
+    await command.execute({ sessionID: "ses_a", prompt: { text: "" }, delivery: "steer" })
+    assert.equal(h.session.recorded.length, 1)
+    const message = h.session.recorded[0]
+    assert.ok(message.text.startsWith(`${IAMHERE_MARKER}\n`), message.text)
+    assert.ok(message.text.startsWith(`${IAMHERE_MARKER}\n${iamhereRubric()}\n\n`), message.text)
+    assert.ok(message.text.includes(iamhereRubric()), message.text)
+    assert.ok(message.text.includes("**Dispatches**"), message.text)
+    assert.ok(message.text.includes(IAMHERE_TOOL), message.text)
+    assert.equal(message.description, "iamhere")
+    assert.equal(message.resume, true)
+    assert.equal(message.delivery, "steer")
+    assert.equal(message.sessionID, "ses_a")
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("a throwing synthetic delivery does not throw out of iamhere", async () => {
+  const base = makeSession()
+  const throwing = {
+    ...base,
+    synthetic: async () => {
+      throw new Error("delivery failed")
+    },
+  } as unknown as FakeSession
+  const h = await setup({ session: throwing })
+  try {
+    const command = addedIamhereCommand(h.command)
+    await assert.doesNotReject(() => command.execute({ sessionID: "ses_a", prompt: { text: "" }, delivery: "queue" }))
+  } finally {
+    await h.dispose()
+  }
+})
+
+test("an iamhere report error becomes a single Metrics could not be computed line", async () => {
+  const session = makeSession()
+  session.list = async () => {
+    throw new Error("boom\nsecond line")
+  }
+  const h = await setup({ session })
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_a")
+    const command = addedIamhereCommand(h.command)
+    await assert.doesNotReject(() =>
+      command.execute({ sessionID: "ses_a", prompt: { text: "" }, delivery: "queue" }),
+    )
+    assert.equal(h.session.recorded.length, 1)
+    const text = h.session.recorded[0].text
+    assert.ok(text.startsWith(RELAY_PREFIX), text)
+    const body = text.slice(RELAY_PREFIX.length)
+    assert.ok(body.startsWith("Metrics could not be computed: "), body)
+    assert.ok(body.includes("boom second line"), body)
+    assert.equal(body.split("\n").length, 1)
   } finally {
     await h.dispose()
   }
@@ -453,6 +681,95 @@ test("a report error becomes a single Metrics could not be computed line", async
     const body = text.slice(RELAY_PREFIX.length)
     assert.ok(body.startsWith("Metrics could not be computed: "), body)
     assert.ok(body.includes("boom second line"), body)
+    assert.equal(body.split("\n").length, 1)
+  } finally {
+    await h.dispose()
+  }
+})
+
+// ---- /metrics save -------------------------------------------------------------------------------------------
+
+test("/metrics save writes the report to the path and confirms in chat", async () => {
+  const h = await setup()
+  const dir = mkdtempSync(join(tmpdir(), "cx-save-"))
+  const target = join(dir, "report.md")
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_a")
+    const command = addedCommand(h.command)
+    await command.execute({ sessionID: "ses_a", prompt: { text: `/metrics save job 1 ${target}` }, delivery: "queue" })
+    assert.equal(h.session.recorded.length, 1)
+    const text = h.session.recorded[0].text
+    assert.ok(text.startsWith(RELAY_PREFIX), text)
+    const body = text.slice(RELAY_PREFIX.length)
+    assert.ok(body.startsWith("Saved"), body)
+    assert.ok(body.includes(target), body)
+    const written = await readFile(target, "utf8")
+    assert.ok(written.length > 0, written)
+    assert.ok(written.includes("| tier |"), written)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    await h.dispose()
+  }
+})
+
+test("/metrics save session writes the report and confirms the session scope", async () => {
+  const h = await setup()
+  const dir = mkdtempSync(join(tmpdir(), "cx-save-"))
+  const target = join(dir, "session.md")
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_a")
+    const command = addedCommand(h.command)
+    await command.execute({ sessionID: "ses_a", prompt: { text: `/metrics save session ${target}` }, delivery: "queue" })
+    assert.equal(h.session.recorded.length, 1)
+    const text = h.session.recorded[0].text
+    assert.ok(text.startsWith(RELAY_PREFIX), text)
+    const body = text.slice(RELAY_PREFIX.length)
+    assert.ok(body.startsWith("Saved session metrics to"), body)
+    assert.ok(body.includes(target), body)
+    const written = await readFile(target, "utf8")
+    assert.ok(written.length > 0, written)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    await h.dispose()
+  }
+})
+
+test("/metrics save with no explicit scope writes the latest job and names it in the confirmation", async () => {
+  const h = await setup()
+  const dir = mkdtempSync(join(tmpdir(), "cx-save-"))
+  const target = join(dir, "latest.md")
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_a")
+    const command = addedCommand(h.command)
+    await command.execute({ sessionID: "ses_a", prompt: { text: `/metrics save ${target}` }, delivery: "queue" })
+    assert.equal(h.session.recorded.length, 1)
+    const text = h.session.recorded[0].text
+    assert.ok(text.startsWith(RELAY_PREFIX), text)
+    const body = text.slice(RELAY_PREFIX.length)
+    assert.ok(body.startsWith("Saved latest job metrics to"), body)
+    assert.ok(body.includes(target), body)
+    const written = await readFile(target, "utf8")
+    assert.ok(written.length > 0, written)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    await h.dispose()
+  }
+})
+
+test("/metrics save to an uncreatable path becomes a single Metrics could not be computed line", async () => {
+  const h = await setup()
+  try {
+    await createJobs(portOver(h.storage), { now: () => Date.now() }).start("ses_a")
+    const command = addedCommand(h.command)
+    const target = join(tmpdir(), "cx-save-no-such-dir", "x.md")
+    await assert.doesNotReject(() =>
+      command.execute({ sessionID: "ses_a", prompt: { text: `/metrics save job 1 ${target}` }, delivery: "queue" }),
+    )
+    assert.equal(h.session.recorded.length, 1)
+    const text = h.session.recorded[0].text
+    assert.ok(text.startsWith(RELAY_PREFIX), text)
+    const body = text.slice(RELAY_PREFIX.length)
+    assert.ok(body.startsWith("Metrics could not be computed: "), body)
     assert.equal(body.split("\n").length, 1)
   } finally {
     await h.dispose()
@@ -576,8 +893,8 @@ test("a telemetry sink whose read rejects becomes the one-line error message", a
 // ---- Background work and disposal ---------------------------------------------------------------------------
 test("dispose aborts the watcher and disposes every registration", async () => {
   const h = await setup()
-  // Both commands (metrics and self-assessment) have their own transform registration.
-  assert.equal(h.command.registrations.length, 2)
+  // Each command (metrics, self-assessment and iamhere) has its own transform registration.
+  assert.equal(h.command.registrations.length, 3)
   const command = addedCommand(h.command)
   await command.execute({ sessionID: "ses_a", prompt: { text: "" }, delivery: "queue" })
 

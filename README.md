@@ -213,6 +213,9 @@ A **job** is what you hand the orchestrator: it runs from the first plan of a re
 | `/metrics job <n>` | job `<n>` of this session |
 | `/metrics session [id]` | every job of the session (this one by default), summed, plus one line per job |
 | `/metrics debug [n]` | the last `n` debug records (default 20); see [Debug log (optional)](#debug-log-optional) |
+| `/metrics save [scope] <path>` | writes the report for `[scope]` (latest, `job <n>`, or `session [id]`) to `<path>` and confirms in chat |
+
+A relative `<path>` is resolved against the server's working directory.
 
 ### How to run it
 
@@ -274,6 +277,12 @@ Honest limits: the orchestrator grades its own plan; each run costs one orchestr
 
 Design notes: [ADR 0010](docs/adr/0010-self-assessment.md).
 
+## Where are we (`/iamhere`)
+
+`/iamhere` is a plugin command, read-only and on-demand, that shows where the current (latest) job's plan is. The plugin renders the view itself: the orchestrator only rebuilds the plan from its own context as structured data (one entry per task: id, tier, status, a short goal, and its wave, the group of tasks that run in parallel) and hands it to an orchestrator-only plugin tool, `complexity_iamhere`; it then relays the tool's output verbatim, as it does for `/metrics`. The first line is the job header (number, label, status), taken from the plugin's own job marker. Then comes one bullet per task, `- wave 1 · T2 medium ● "Add unique-words function"`, with the status marks ✓ done, ● running, ○ pending, ⊘ blocked and →<tier> escalated, and exactly one `▲ you are here` bullet at the current point: after the running task, before the next wave when nothing is running, or at the end when everything is done. The plugin derives that position from the statuses, so the layout does not depend on the model drawing anything. If part of the plan has dropped out of the orchestrator's context (for example after compaction), a final `Could not see:` line says so. A plan view shows at most 12 tasks, and markup characters in goals and labels are replaced by spaces. It takes no arguments, costs one orchestrator turn (a tool call, then the relay), and only runs from clients that execute plugin commands (same as `/metrics` and `/self-assessment`).
+
+Design notes: [ADR 0015](docs/adr/0015-deterministic-iamhere-rendering.md).
+
 ## Debug log (optional)
 
 Set `"telemetry": true` in the plugin options to keep a small debug log in the plugin's own storage. The object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. `/metrics debug [n]` prints the last `n` records (default 20).
@@ -294,7 +303,7 @@ npm run typecheck
 
 `@opencode/plugin` is a development-only dependency used for types; the plugin imports it with `import type` and has no runtime dependencies. `test/unit/load.test.ts` guards that rule: it loads the plugin from a copy of `src/` with no `node_modules` and checks that every import is a `node:` builtin or a relative file.
 
-A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results.
+A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results. It also loads the `maxEscalations`/`maxParallel` options in the scratch config and exercises `/metrics save` and `/iamhere` through the server's command API.
 
 ```sh
 CX_LOW=provider/small CX_MEDIUM=provider/mid CX_HIGH=provider/strong test/e2e/run.sh

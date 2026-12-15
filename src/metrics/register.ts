@@ -1,4 +1,4 @@
-// Registration of the metrics feature into an OpenCode plugin context: the job-marker tool, the `/metrics`
+// Registration of the metrics feature into an OpenCode plugin context: the job-marker tool, plan-view tool, the `/metrics`
 // command and the background `session.created` watcher. All host access goes through the ports the pure
 // modules expect; nothing here logs, and background work swallows its own errors.
 //
@@ -7,17 +7,28 @@
 // collect it, and dispose it in `dispose`.
 
 import type { Plugin } from "@opencode/plugin"
+import { resolve } from "node:path"
+import { writeFile } from "node:fs/promises"
 import { createJobs, type Jobs } from "./jobs.ts"
 import { createSource } from "./source.ts"
 import { createMetrics } from "./service.ts"
 import { parseAssessScope, parseScope } from "./scope.ts"
 import { watchEvents } from "./events.ts"
-import type { Clock } from "./types.ts"
+import type { Clock, JobMarker, ReportScope } from "./types.ts"
 import { portFromStorage } from "../storagePort.ts"
 import type { RecordSink } from "../telemetry/types.ts"
 import { renderDebug } from "../telemetry/render.ts"
-import { JOB_TOOL } from "../permissions.ts"
-import { ASSESS_MARKER, assessmentRubric, METRICS_MARKER, metricsRelay } from "./messages.ts"
+import { IAMHERE_TOOL, JOB_TOOL } from "../permissions.ts"
+import { IAMHERE_LIMITS, IAMHERE_ID_PATTERN, IAMHERE_STATUSES, parseIamhereInput, renderIamhere } from "./iamhere.ts"
+import { COMPLEXITIES } from "../tiers.ts"
+import {
+  ASSESS_MARKER,
+  assessmentRubric,
+  IAMHERE_MARKER,
+  iamhereRubric,
+  METRICS_MARKER,
+  metricsRelay,
+} from "./messages.ts"
 
 type Context = Pick<Plugin.Context, "tool" | "command" | "session" | "model" | "storage" | "event">
 
@@ -72,6 +83,13 @@ function relayed(message: string): string {
   return `${METRICS_MARKER}\n${metricsRelay()}\n\n${message}`
 }
 
+/** The "what was saved" clause of the save confirmation, e.g. `job 1`, `session`, `session ses_x`, `latest job`. */
+function savedScopeLabel(scope: ReportScope): string {
+  if (scope.kind === "job") return `job ${scope.job}`
+  if (scope.kind === "session") return scope.sessionID === undefined ? "session" : `session ${scope.sessionID}`
+  return "latest job"
+}
+
 // ---- Registration -------------------------------------------------------------------------------------------
 
 /**
@@ -124,13 +142,64 @@ export async function registerMetrics(ctx: Context, opts: RegisterOptions = {}):
         }
       },
     })
+
+    // Why: ADR 0015 (deterministic iamhere rendering).
+    editor.add({
+      name: IAMHERE_TOOL,
+      description:
+        "Renders the current job's plan as a compact status view with one \"you are here\" marker. Call it only when a /iamhere message asks for it, with the plan as data, and reply with its output unchanged.",
+      input: {
+        type: "object",
+        properties: {
+          tasks: {
+            type: "array",
+            maxItems: IAMHERE_LIMITS.maxTasks,
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string", pattern: IAMHERE_ID_PATTERN },
+                tier: { type: "string", enum: [...COMPLEXITIES] },
+                status: { type: "string", enum: [...IAMHERE_STATUSES] },
+                goal: { type: "string", minLength: 1, maxLength: IAMHERE_LIMITS.maxGoal },
+                wave: { type: "integer", minimum: 1, maximum: IAMHERE_LIMITS.maxWave },
+                escalatedTo: { type: "string", enum: [...COMPLEXITIES] },
+              },
+              required: ["id", "tier", "status", "goal", "wave"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["tasks"],
+        additionalProperties: false,
+      },
+      options: { permission: IAMHERE_TOOL },
+      execute: async (input, toolCtx) => {
+        try {
+          const parsed = parseIamhereInput(input) // validate first: no store access on bad input
+          if (!parsed.ok) return { content: parsed.message }
+          let marker: JobMarker | undefined
+          const sessionID: unknown = toolCtx.sessionID
+          if (typeof sessionID === "string") {
+            try {
+              marker = await jobs.latest(sessionID)
+            } catch {
+              marker = undefined
+            }
+          }
+          return { content: renderIamhere(marker, parsed.tasks) }
+        } catch {
+          return { content: "Could not render the plan." }
+        }
+      },
+    })
   })
 
   // ---- The /metrics command -----------------------------------------------------------------------------------
   const commandRegistration = await ctx.command.transform((editor) => {
     editor.add({
       name: "metrics",
-      description: "Show job or session metrics: /metrics, /metrics job <n>, /metrics session [id], /metrics debug [n]",
+      description:
+        "Show job or session metrics: /metrics, /metrics job <n>, /metrics session [id], /metrics debug [n] | /metrics save [scope] <path>",
       execute: async ({ sessionID, prompt, delivery }) => {
         const parsed = parseScope(prompt.text)
         let text: string
@@ -141,7 +210,14 @@ export async function registerMetrics(ctx: Context, opts: RegisterOptions = {}):
             // A fresh source per report keeps the model catalog and prices reasonably current.
             const source = createSource(ctx)
             const metrics = createMetrics({ jobs, source, clock, ...(debug !== undefined ? { debug } : {}) })
-            text = relayed(await metrics.report(parsed.scope, sessionID))
+            if ("save" in parsed) {
+              const reportText = await metrics.report(parsed.save.scope, sessionID)
+              const target = resolve(parsed.save.path)
+              await writeFile(target, reportText)
+              text = relayed(`Saved ${savedScopeLabel(parsed.save.scope)} metrics to ${target}.`)
+            } else {
+              text = relayed(await metrics.report(parsed.scope, sessionID))
+            }
           } catch (error) {
             text = relayed(errorLine(error))
           }
@@ -200,6 +276,38 @@ export async function registerMetrics(ctx: Context, opts: RegisterOptions = {}):
     })
   })
 
+  // ---- The /iamhere command -----------------------------------------------------------------------------------
+  const iamhereRegistration = await ctx.command.transform((editor) => {
+    editor.add({
+      name: "iamhere",
+      description: "Show where the current plan is: /iamhere",
+      execute: async ({ sessionID, delivery }) => {
+        // This form takes no arguments and always targets the latest job.
+        let text: string
+        try {
+          // A fresh source per report keeps the model catalog and prices reasonably current.
+          const source = createSource(ctx)
+          const metrics = createMetrics({ jobs, source, clock, ...(debug !== undefined ? { debug } : {}) })
+          const facts = await metrics.assess({ kind: "latest" }, sessionID)
+          text = `${IAMHERE_MARKER}\n${iamhereRubric()}\n\n${facts}`
+        } catch (error) {
+          text = relayed(errorLine(error))
+        }
+        try {
+          await ctx.session.synthetic({
+            sessionID,
+            text,
+            description: "iamhere",
+            resume: true,
+            delivery: delivery ?? "queue",
+          })
+        } catch {
+          // A failed delivery must not throw out of the command.
+        }
+      },
+    })
+  })
+
   // ---- Background watcher and startup prune -------------------------------------------------------------------
   const controller = new AbortController()
   const onAbort = (): void => controller.abort()
@@ -217,7 +325,12 @@ export async function registerMetrics(ctx: Context, opts: RegisterOptions = {}):
     disposed = true
     controller.abort()
     opts.signal?.removeEventListener("abort", onAbort)
-    await Promise.allSettled([toolRegistration.dispose(), commandRegistration.dispose(), assessRegistration.dispose()])
+    await Promise.allSettled([
+      toolRegistration.dispose(),
+      commandRegistration.dispose(),
+      assessRegistration.dispose(),
+      iamhereRegistration.dispose(),
+    ])
   }
 
   return { dispose }

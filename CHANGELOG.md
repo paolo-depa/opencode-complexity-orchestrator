@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file, following [
 ### Added
 - The `maxEscalations` option: the maximum number of escalations per task before the orchestrator reports it blocked (default 2).
 - The `maxParallel` option: a cap on how many independent tasks are dispatched in parallel (default: no cap).
+- The `/metrics save [scope] <path>` command: writes the job or session report to a file and confirms in chat.
+- The `/iamhere` command: an on-demand, read-only view of where the current job's plan is.
+
+### Changed
+- The `/iamhere` view is now rendered deterministically by the plugin from structured plan data supplied by the orchestrator (new orchestrator-only tool `complexity_iamhere`), instead of being drawn as free-form ASCII art by the orchestrator.
 
 ## [0.1.2] - 2026-12-08
 

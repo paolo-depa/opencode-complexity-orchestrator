@@ -45,6 +45,7 @@ Why these guidelines exist and why they rank as they do is recorded in [ADR 0013
 
 - Add or update a unit test with every behaviour change. A bug fix gets a test that fails before the fix.
 - Configuration, prompts, rules and permissions are each covered by their own test file; put a new test next to the code it exercises rather than in a catch-all file.
+- A new user-visible command gets an end-to-end step in `test/e2e/run.sh` (the manual, token-spending run); its parsing and registration are covered by unit tests.
 
 ## Rules
 

@@ -32,6 +32,10 @@ _Avoid_: Coordinator, manager, router
 The table the orchestrator shows before any work starts: each task with its complexity, tier, files and dependencies. Nothing runs until the user approves it.
 _Avoid_: Proposal, breakdown
 
+**Wave**:
+A group of tasks of one job that have no dependency on each other and run in parallel. Waves run in order; a task that depends on another is in a later wave.
+_Avoid_: Stage, phase, batch, step
+
 **Plan exhausted**:
 The state in which every task of a job, including re-planned ones, has reached a terminal state and the final report has been given. It is what ends a job.
 _Avoid_: Done, finished
