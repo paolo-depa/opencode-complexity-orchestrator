@@ -208,3 +208,20 @@ test("maxParallel is absent from the default prompt and added when configured", 
   const cappedPrompt = orchestratorPrompt(config({ maxParallel: 3 }))
   assert.match(cappedPrompt, /Run at most 3 tasks in parallel/)
 })
+
+test("the default maxEscalations of 2 is reflected in both escalation sentences", () => {
+  const prompt = orchestratorPrompt(config())
+  assert.match(prompt, /at most 2 times/)
+  assert.match(prompt, /limit of 2 escalations per task/)
+})
+
+test("maxEscalations of 1 is reflected in both escalation sentences", () => {
+  const prompt = orchestratorPrompt(config({ maxEscalations: 1 }))
+  assert.match(prompt, /at most 1 times/)
+  assert.match(prompt, /limit of 1 escalations per task/)
+})
+
+test("maxParallel of 1 renders the cap note", () => {
+  const prompt = orchestratorPrompt(config({ maxParallel: 1 }))
+  assert.match(prompt, /Run at most 1 tasks in parallel/)
+})
