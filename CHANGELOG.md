@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file, following [
 - The `/iamhere` command: an on-demand, read-only view of where the current job's plan is.
 
 ### Changed
+- **BREAKING:** the orchestrator's permission rules are now a catch-all deny plus an explicit allowlist (read, glob, grep, webfetch, skill, question, execute, and the two plugin tools), so any other tool, including a third-party code-execution tool, is refused; the `.env` read asks are repeated after the broad read allow because the last matching rule wins. A user who relied on the orchestrator using another tool loses it.
 - The `/iamhere` view is now rendered deterministically by the plugin from structured plan data supplied by the orchestrator (new orchestrator-only tool `complexity_iamhere`), instead of being drawn as free-form ASCII art by the orchestrator.
 
 ## [0.1.2] - 2026-12-08

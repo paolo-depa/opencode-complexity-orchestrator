@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { buildAgents, buildSetupNeeded } from "../../src/agents.ts"
 import { parseOptions } from "../../src/config.ts"
-import { AGENT_IDS, BASE_POLICY, JOB_TOOL, IAMHERE_TOOL } from "../../src/permissions.ts"
+import { AGENT_IDS, BASE_POLICY, JOB_TOOL, IAMHERE_TOOL, type Rule } from "../../src/permissions.ts"
 
 function config(extra: Record<string, unknown> = {}) {
   const result = parseOptions({ models: { low: "acme/small", medium: "acme/mid", high: "acme/strong" }, ...extra })
@@ -35,16 +35,19 @@ test("orchestrator can only launch the three tiers and cannot edit", () => {
   const rules = buildAgents(config(), "x")[0].permissions
   const has = (action: string, resource: string, effect: string) => rules.some((r) => r.action === action && r.resource === resource && r.effect === effect)
   assert.ok(has("edit", "*", "deny"))
-  assert.ok(has("subagent", "*", "deny"))
   for (const id of [AGENT_IDS.low, AGENT_IDS.medium, AGENT_IDS.high]) assert.ok(has("subagent", id, "allow"))
-  const subagentRules = rules.filter((r) => r.action === "subagent")
-  assert.equal(subagentRules[0].effect, "deny", "the broad deny must come first so the specific allows win (last match wins)")
+  const catchAll = rules.findIndex((r) => r.action === "*" && r.resource === "*" && r.effect === "deny")
+  assert.notEqual(catchAll, -1, "the catch-all deny must exist")
+  for (const [i, r] of rules.entries()) {
+    if (r.action === "subagent" && r.effect === "allow") assert.ok(catchAll < i, "the catch-all deny must come before the tier allows (last match wins)")
+  }
 })
 
-test("the orchestrator denies shell but adds no web, generation or credential rules", () => {
+test("the orchestrator denies shell but allows webfetch and adds no search, generation or credential rules", () => {
   const rules = buildAgents(config(), "x")[0].permissions
   assert.ok(rules.some((r) => r.action === "shell" && r.resource === "*" && r.effect === "deny"))
-  for (const action of ["webfetch", "websearch", "generate_image", "generate_video"]) assert.ok(!rules.some((r) => r.action === action), action)
+  assert.ok(rules.some((r) => r.action === "webfetch" && r.resource === "*" && r.effect === "allow"))
+  for (const action of ["websearch", "generate_image", "generate_video"]) assert.ok(!rules.some((r) => r.action === action), action)
   assert.ok(!rules.some((r) => r.action === "read" && r.effect === "deny"), "credential reads")
 })
 
@@ -128,17 +131,73 @@ test("the orchestrator restates the base policy first, so ordinary reads and edi
   assert.deepEqual(orchestrator.permissions[0], { action: "*", resource: "*", effect: "allow" })
 })
 
-test("the orchestrator's rules are base, edit deny, shell deny, then subagent deny and the three allows", () => {
+test("the orchestrator's rules are the base policy, edit and shell denies, the catch-all deny, the tier allows and the tool allowlist", () => {
   const rules = buildAgents(config(), "x")[0].permissions
+  const toolAllowlist = ["glob", "grep", "webfetch", "skill", "question", "execute"]
   assert.deepEqual(rules, [
     ...BASE_POLICY,
     { action: "edit", resource: "*", effect: "deny" },
     { action: "shell", resource: "*", effect: "deny" },
-    { action: "subagent", resource: "*", effect: "deny" },
+    { action: "*", resource: "*", effect: "deny" },
     { action: "subagent", resource: AGENT_IDS.low, effect: "allow" },
     { action: "subagent", resource: AGENT_IDS.medium, effect: "allow" },
     { action: "subagent", resource: AGENT_IDS.high, effect: "allow" },
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "read", resource: "*.env", effect: "ask" },
+    { action: "read", resource: "*.env.*", effect: "ask" },
+    { action: "read", resource: "*.env.example", effect: "allow" },
+    ...toolAllowlist.map((action): Rule => ({ action, resource: "*", effect: "allow" })),
+    { action: JOB_TOOL, resource: "*", effect: "allow" },
+    { action: IAMHERE_TOOL, resource: "*", effect: "allow" },
   ])
+})
+
+test("the orchestrator's catch-all deny appears exactly once and precedes the allowlist", () => {
+  const rules = buildAgents(config(), "x")[0].permissions
+  const catchAlls = rules.flatMap((r, i) => (r.action === "*" && r.resource === "*" && r.effect === "deny" ? [i] : []))
+  assert.equal(catchAlls.length, 1, "exactly one catch-all deny")
+  const catchAll = catchAlls[0]
+  // Everything before the catch-all is BASE_POLICY plus the edit and shell denies; the base policy's
+  // allows are shadowed by it, so every allow that takes effect comes after the catch-all.
+  assert.deepEqual(rules.slice(0, BASE_POLICY.length), BASE_POLICY)
+  assert.deepEqual(rules.slice(BASE_POLICY.length, catchAll), [
+    { action: "edit", resource: "*", effect: "deny" },
+    { action: "shell", resource: "*", effect: "deny" },
+  ])
+  for (const r of rules.slice(catchAll + 1)) assert.ok(r.effect === "allow" || r.effect === "ask", `nothing after the catch-all may deny: ${r.action} ${r.resource}`)
+})
+
+test("the orchestrator's .env read asks and .env.example allow come after the broad read allow", () => {
+  const rules = buildAgents(config(), "x")[0].permissions
+  const broadRead = rules.findIndex((r) => r.action === "read" && r.resource === "*" && r.effect === "allow")
+  assert.notEqual(broadRead, -1, "the broad read allow must exist")
+  for (const [resource, effect] of [["*.env", "ask"], ["*.env.*", "ask"], ["*.env.example", "allow"]] as const) {
+    const i = rules.findLastIndex((r) => r.action === "read" && r.resource === resource && r.effect === effect)
+    assert.notEqual(i, -1, `${resource} ${effect} must exist`)
+    assert.ok(broadRead < i, `${resource} ${effect} must come after the broad read allow (last match wins)`)
+  }
+})
+
+test("the orchestrator allows exactly the tier subagents, read, glob, grep, webfetch, skill, question, execute and the two plugin tools", () => {
+  const rules = buildAgents(config(), "x")[0].permissions
+  const catchAll = rules.findIndex((r) => r.action === "*" && r.resource === "*" && r.effect === "deny")
+  const allowed = [...new Set(rules.slice(catchAll + 1).filter((r) => r.effect === "allow").map((r) => r.action))].sort()
+  const expected = ["execute", "glob", "grep", JOB_TOOL, IAMHERE_TOOL, "question", "read", "skill", "subagent", "webfetch"].sort()
+  assert.deepEqual(allowed, expected)
+  const subagentResources = rules.filter((r) => r.action === "subagent" && r.effect === "allow").map((r) => r.resource).sort()
+  assert.deepEqual(subagentResources, [AGENT_IDS.low, AGENT_IDS.medium, AGENT_IDS.high].sort())
+})
+
+test("no tier carries the catch-all deny; each tier's rules are still exactly the base policy plus the two plugin-tool denies", () => {
+  const expected = [
+    ...BASE_POLICY,
+    { action: JOB_TOOL, resource: "*", effect: "deny" },
+    { action: IAMHERE_TOOL, resource: "*", effect: "deny" },
+  ]
+  for (const tier of buildAgents(config(), "x").slice(1)) {
+    assert.ok(!tier.permissions.some((r) => r.action === "*" && r.resource === "*" && r.effect === "deny"), `${tier.id} must not carry the catch-all deny`)
+    assert.deepEqual(tier.permissions, expected, tier.id)
+  }
 })
 
 test("the job tool name is stable", () => {

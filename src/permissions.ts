@@ -43,20 +43,29 @@ export function tierPermissions(): Rule[] {
   ]
 }
 
-// Why: ADR 0012 (delegation rules and lean startup).
+// Why: ADR 0016 (orchestrator catch-all deny with allowlist).
 /**
- * The orchestrator: the host's default base policy plus an edit deny and a shell deny (it never
- * edits and never runs commands; it delegates edits and shell commands to a subagent), then a
- * broad subagent deny narrowed to the three tiers. The broad deny must come before the specific
- * allows so they win (last match wins).
+ * The orchestrator: the host's default base policy, an edit deny and a shell deny (it never edits
+ * and never runs commands; it delegates edits and shell commands to a subagent), then a catch-all
+ * deny so every tool not re-allowed below is refused, followed by an explicit allowlist: the three
+ * tiers, read (the `.env` asks are repeated after the broad read allow), glob, grep, webfetch,
+ * skill, question, execute (the plugin tools are only reachable through it) and the two plugin
+ * tools. Order matters: the last matching rule wins.
  */
 export function orchestratorPermissions(): Rule[] {
   return [
     ...BASE_POLICY,
     { action: "edit", resource: "*", effect: "deny" },
     { action: "shell", resource: "*", effect: "deny" },
-    { action: "subagent", resource: "*", effect: "deny" },
+    { action: "*", resource: "*", effect: "deny" }, // catch-all: every tool not allowed below is refused
     ...TIER_ORDER.map((complexity): Rule => ({ action: "subagent", resource: AGENT_IDS[complexity], effect: "allow" })),
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "read", resource: "*.env", effect: "ask" }, // repeated after the broad allow on purpose
+    { action: "read", resource: "*.env.*", effect: "ask" },
+    { action: "read", resource: "*.env.example", effect: "allow" },
+    ...["glob", "grep", "webfetch", "skill", "question", "execute"].map((action): Rule => ({ action, resource: "*", effect: "allow" })),
+    { action: JOB_TOOL, resource: "*", effect: "allow" },
+    { action: IAMHERE_TOOL, resource: "*", effect: "allow" },
   ]
 }
 
