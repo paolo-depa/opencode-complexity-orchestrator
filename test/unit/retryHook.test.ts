@@ -70,7 +70,7 @@ test("each worker agent maps to its tier and sets a retry decision for a rate-li
 
     const decision = decisionOf(event)
     assert.equal(decision.retry, true, `a rate-limit error retries for ${agent}`)
-    if (decision.retry) assert.ok(decision.delay >= 4000 && decision.delay <= 6000, `standard wait, got ${decision.delay}`)
+    if (decision.retry) assert.ok(decision.delay >= 3000 && decision.delay <= 5000, `standard wait, got ${decision.delay}`)
   }
 })
 
@@ -104,10 +104,10 @@ test("a quota error asking for more than the level threshold forces { retry: fal
   const { ctx, callbacks } = makeCtx()
   await registerRetryHook(ctx, configFor({ low: "short" }))
 
-  // The short level's ask threshold is its last wait: 10_000ms.
+  // The short level's ask threshold is its last wait: 48_000ms.
   const event = retryEvent({
     agent: AGENT_IDS.low,
-    error: { type: "quota_exceeded", message: "quota", retryAfterMs: 20_000 },
+    error: { type: "quota_exceeded", message: "quota", retryAfterMs: 50_000 },
   })
   callbacks[0](event)
 
@@ -116,10 +116,10 @@ test("a quota error asking for more than the level threshold forces { retry: fal
 
 test("an attempt beyond the ladder forces { retry: false }", async () => {
   const { ctx, callbacks } = makeCtx()
-  // The short level offers three waits, covering attempts 2, 3 and 4.
+  // The short level offers five waits, covering attempts 2 through 6.
   await registerRetryHook(ctx, configFor({ low: "short" }))
 
-  const event = retryEvent({ agent: AGENT_IDS.low, attempt: 5 })
+  const event = retryEvent({ agent: AGENT_IDS.low, attempt: 7 })
   callbacks[0](event)
 
   assert.deepEqual(event.decision, { retry: false })
@@ -141,8 +141,8 @@ test("levels differ per tier: a low short level retries sooner than a high long 
   assert.equal(lowDecision.retry, true)
   assert.equal(highDecision.retry, true)
   if (lowDecision.retry && highDecision.retry) {
-    assert.ok(lowDecision.delay >= 1600 && lowDecision.delay <= 2400, `short wait, got ${lowDecision.delay}`)
-    assert.ok(highDecision.delay >= 12_000 && highDecision.delay <= 18_000, `long wait, got ${highDecision.delay}`)
+    assert.equal(lowDecision.delay, 3000, `short wait, got ${lowDecision.delay}`)
+    assert.ok(highDecision.delay >= 7_500 && highDecision.delay <= 15_000, `long wait, got ${highDecision.delay}`)
     assert.ok(highDecision.delay > lowDecision.delay)
   }
 })

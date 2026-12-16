@@ -180,7 +180,7 @@ What a finished run records is shown by the job report example in [How to run it
 
 ## Quota backoff
 
-On rate-limit (HTTP 429) and quota failures the worker tiers retry on a per-tier ladder chosen with the `backoff` option; a missing tier uses `standard`, and leaving the option out behaves the same. Each wait gets ±20% random jitter.
+On rate-limit (HTTP 429) and quota failures the worker tiers retry on a per-tier ladder chosen with the `backoff` option; a missing tier uses `standard`, and leaving the option out behaves the same. Each wait is equal-jittered — a uniform random value between 50% and 100% of the step, from a cryptographically random source — and no wait is shorter than 3 seconds. The ladder and jitter choices follow published retry guidance (AWS Architecture Blog, Anthropic and OpenAI rate-limit docs); see [ADR 0009](docs/adr/0009-reactive-quota-backoff.md) for the sources.
 
 | Level | Waits |
 | --- | --- |
@@ -188,7 +188,7 @@ On rate-limit (HTTP 429) and quota failures the worker tiers retry on a per-tier
 | `standard` | 5s, 30s, 60s |
 | `long` | 15s, 45s, 90s, 180s |
 
-The ladder applies only to the three worker tiers (not the orchestrator or other agents) and only to rate-limit and quota errors, through OpenCode's session `retry` hook; every other error keeps OpenCode's own retry behaviour. If the provider's own wait (`Retry-After`) is longer than the level's last wait, or the ladder is exhausted, the plugin stops retrying so the failure surfaces; otherwise the delay is the larger of the ladder step and the provider's wait. OpenCode's built-in maximum attempt count remains a hard limit and can cut the ladder short.
+The ladder applies only to the three worker tiers (not the orchestrator or other agents) and only to rate-limit and quota errors, through OpenCode's session `retry` hook; every other error keeps OpenCode's own retry behaviour. If the provider's own wait (`Retry-After`) is longer than the level's last wait, or the ladder is exhausted, the plugin stops retrying so the failure surfaces; otherwise the delay is the larger of the jittered ladder step and the provider's wait, the latter jittered by up to +20% so concurrent workers do not wake at the same instant. OpenCode's built-in maximum attempt count remains a hard limit and can cut the ladder short.
 
 When the ladder runs out (or a provider wait is longer than the level's last step) and the worker ends with a rate-limit or quota error, that dispatch is a **Quota stop**. The orchestrator recognises it only when the dispatch failed (OpenCode delivers its result with `state="error"`) and the error text mentions a rate limit, a quota, `429`, too many requests, exhausted, insufficient or limit reached; a completed reply (`DONE`, `ESCALATE` or `BLOCKED`) that merely mentions such words is not a Quota stop. The wording is a classification aid, not a plugin marker. A Quota stop is not an escalation and not `BLOCKED`. After a Quota stop the remaining tasks bound to the same model (same provider and model id, ignoring `#variant`) are dispatched one at a time.
 

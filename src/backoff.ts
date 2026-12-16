@@ -1,4 +1,7 @@
 // Pure retry/backoff policy for rate-limit and quota failures. No I/O, no environment, no side effects.
+// The policy follows ADR 0009 (docs/adr/0009-reactive-quota-backoff.md); the equal-jitter choice follows the
+// AWS Architecture Blog post "Exponential Backoff and Jitter"
+// (https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/), as documented in that ADR.
 // A decision of undefined means "not ours": leave OpenCode's own retry handling untouched.
 import { failureClass } from "./failure.ts"
 
@@ -8,9 +11,9 @@ export type BackoffLevel = (typeof BACKOFF_LEVELS)[number]
 
 /** Waits in ms per level. The last wait is the level's ask threshold. */
 const WAITS: Record<BackoffLevel, readonly number[]> = {
-  short: [2_000, 5_000, 10_000],
-  standard: [5_000, 30_000, 60_000],
-  long: [15_000, 45_000, 90_000, 180_000],
+  short: [3_000, 6_000, 12_000, 24_000, 48_000],
+  standard: [5_000, 10_000, 20_000, 40_000, 80_000],
+  long: [15_000, 30_000, 60_000, 120_000, 240_000],
 }
 
 export interface RetryError {
@@ -32,11 +35,17 @@ export function isBackoffLevel(value: unknown): value is BackoffLevel {
   return typeof value === "string" && (BACKOFF_LEVELS as readonly string[]).includes(value)
 }
 
-/** ±20% jitter around 1. A random source that misbehaves falls back to no jitter. */
-function jitterFactor(random: () => number): number {
+/** Draws one uniform value in [0, 1) from the platform CSPRNG. */
+function defaultRandom(): number {
+  const crypto = globalThis.crypto as Crypto | undefined
+  if (typeof crypto?.getRandomValues !== "function") return Math.random()
+  return crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32
+}
+
+/** Draws a clamped jitter value in [0, 1]. A misbehaving source falls back to the 0.5 midpoint. */
+function draw(random: () => number): number {
   const value = random()
-  const clamped = Number.isFinite(value) ? Math.min(Math.max(value, 0), 1) : 0.5
-  return 0.8 + 0.4 * clamped
+  return Number.isFinite(value) ? Math.min(Math.max(value, 0), 1) : 0.5
 }
 
 /**
@@ -50,7 +59,7 @@ function jitterFactor(random: () => number): number {
 export function retryDecision(
   input: RetryInput,
   level: BackoffLevel,
-  random: () => number = Math.random,
+  random: () => number = defaultRandom,
 ): RetryDecision | undefined {
   try {
     const candidate: unknown = input
@@ -80,9 +89,18 @@ export function retryDecision(
     // Why: ADR 0009 (reactive quota backoff).
     if (retryAfter !== undefined && retryAfter > threshold) return { retry: false }
 
-    let delay = waits[index] * jitterFactor(random)
-    if (retryAfter !== undefined && retryAfter >= 0) delay = Math.max(delay, retryAfter)
-    return { retry: true, delay: Math.round(delay) }
+    // Equal jitter: half the step is fixed, the other half is spread uniformly over [0, step/2].
+    const step = waits[index]
+    const jitteredStep = step / 2 + draw(random) * (step / 2)
+
+    let delay = jitteredStep
+    if (retryAfter !== undefined && retryAfter >= 0) {
+      // Up-only jitter on the server's wait: it can grow by up to 20%, never shrink.
+      const jitteredRetryAfter = retryAfter + draw(random) * 0.2 * retryAfter
+      delay = Math.max(delay, jitteredRetryAfter)
+    }
+    // 3 s is a hard floor on every delay, whatever the step or the server asked for.
+    return { retry: true, delay: Math.round(Math.max(3_000, delay)) }
   } catch {
     return undefined
   }

@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file, following [
 ### Changed
 - **BREAKING:** the orchestrator's permission rules are now a catch-all deny plus an explicit allowlist (read, glob, grep, webfetch, skill, question, execute, and the two plugin tools), so any other tool, including a third-party code-execution tool, is refused; the `.env` read asks are repeated after the broad read allow because the last matching rule wins. A user who relied on the orchestrator using another tool loses it.
 - The `/iamhere` view is now rendered deterministically by the plugin from structured plan data supplied by the orchestrator (new orchestrator-only tool `complexity_iamhere`), instead of being drawn as free-form ASCII art by the orchestrator.
+- The rate-limit and quota retry policy is reworked: all three backoff levels are five-step ladders (short 3s/6s/12s/24s/48s, standard 5s/10s/20s/40s/80s, long 15s/30s/60s/120s/240s); every wait is equal-jittered (a uniform random value between 50% and 100% of the step, from a cryptographically random source) and is at least 3 seconds; a `Retry-After` within the level's last wait is honored with up to +20% up-only jitter. ADR 0009 documents the policy and its sources.
 
 ## [0.1.2] - 2026-12-08
 
