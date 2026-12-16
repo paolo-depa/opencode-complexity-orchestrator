@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file, following [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.3] - 2026-12-16
 
 ### Added
 - A lint check: `npm run lint` runs oxlint over `src/` and `test/`, and CI runs it before the typecheck.
@@ -171,7 +171,8 @@ The first release on npm, published with provenance through trusted publishing (
 - Unit tests and a manual end-to-end test.
 - No runtime dependencies.
 
-[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.3
 [0.1.2]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.2
 [0.1.1]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1
 [0.1.1-rc.2]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1-rc.2
