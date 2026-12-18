@@ -66,8 +66,10 @@ Do these in order.
 7. **Watch the Release workflow** on the repository's Actions tab.
 8. **Check the GitHub Release** has the `.tgz` tarball, `SHA256SUMS`, the `Build ID` and the
    changelog section for the version in the notes.
-9. **Confirm the Build ID matches** what `node scripts/reinstall.ts` reports after installing
-    that release.
+9. **Confirm the Build ID.** Load `opencode-complexity-orchestrator@<version>` in a scratch
+   OpenCode project with a plugin entry for that package, read the orchestrator's `[build ...]`
+   suffix from the agent API, and compare it with the release body's `Build ID`. The published
+   npm tarball's `computeBuildId` must give the same value.
 
 ### If a release is bad
 
