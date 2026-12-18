@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file, following [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.4.0] - 2026-12-18
 
 ### Added
 - `maxParallel` also accepts a per-tier object (`{ "global": 4, "low": 2, "medium": 1, "high": 1 }`), enforced by a runtime gate on the `subagent` tool; a full cap retries like a rate limit and ends in a Capacity stop.
@@ -183,7 +183,8 @@ The first release on npm, published with provenance through trusted publishing (
 - Unit tests and a manual end-to-end test.
 - No runtime dependencies.
 
-[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/paolo-depa/opencode-complexity-orchestrator/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v1.4.0
 [0.1.3]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.3
 [0.1.2]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.2
 [0.1.1]: https://github.com/paolo-depa/opencode-complexity-orchestrator/releases/tag/v0.1.1
