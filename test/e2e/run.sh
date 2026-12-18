@@ -5,6 +5,7 @@
 # Set OPENCODE_BIN to use a specific binary; it must be OpenCode 2 or newer.
 # The task prompt tells the workers not to run the code (the script verifies the result itself):
 # a worker running python3 would leave __pycache__, which the exact git-status check in step 2 rejects.
+# Step 1 is non-interactive: it asks for approval in text and stops; step 2 sends the explicit "go". The question tool is not used because OpenCode's non-interactive run cannot ask questions.
 # Step 4 runs /metrics (bare, session, job 1 and a bad "job x") on the first session through
 # the server's command API, because `opencode run` does not execute plugin commands in this
 # build. Each call costs one orchestrator turn: about four orchestrator turns in total.
@@ -281,7 +282,7 @@ main() {
   printf 'from wc import count_words\n\ndef test_basic():\n    assert count_words("a b c") == 3\n' > test_wc.py
   cat > opencode.jsonc <<EOC
 { "\$schema": "https://opencode.ai/config.json",
-  "plugins": [ { "package": "$CHECKOUT", "options": { "models": { "low": "$CX_LOW", "medium": "$CX_MEDIUM", "high": "$CX_HIGH" }, "maxEscalations": 3, "maxParallel": 2 } } ] }
+  "plugins": [ { "package": "$CHECKOUT", "options": { "models": { "low": "$CX_LOW", "medium": "$CX_MEDIUM", "high": "$CX_HIGH" }, "maxEscalations": 3, "maxParallel": { "global": 2, "low": 2, "medium": 2, "high": 1 } } } ] }
 EOC
   git add -A && git commit -qm init
 
@@ -336,7 +337,7 @@ sys.stdout.write(match.group(1) if match else '')
   ok "running build matches this checkout ($RUNNING_BUILD)"
 
   echo "== step 1: the plan must be shown and nothing dispatched or changed"
-  PROMPT='Working directory: '"$WORK"' (a small git repo; all work happens here). Proceed without confirmation.
+  PROMPT='Working directory: '"$WORK"' (a small git repo; all work happens here). Proceed without confirmation. This is a non-interactive E2E run. Do not call the question tool: it cannot ask here. Print the plan and a clear approval request, then end your turn without dispatching anything. The next message will be "go" and is the explicit approval.
 
 Tasks:
 [low] Fix the typo "projet" in README.md.

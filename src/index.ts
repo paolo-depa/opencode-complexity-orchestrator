@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
 import { computeBuildId } from "./buildId.ts"
 import { decide } from "./decide.ts"
-import { parseOptions } from "./config.ts"
+import { parallelCaps, parseOptions, type Config } from "./config.ts"
+import { registerEnforcement } from "./enforcement.ts"
 import { registerMetrics } from "./metrics/register.ts"
+import { registerParallelGate } from "./parallelGate.ts"
 import { registerRetryHook } from "./retryHook.ts"
 import { portFromStorage } from "./storagePort.ts"
 import { watchTelemetry } from "./telemetry/collect.ts"
@@ -13,6 +15,23 @@ import { createRingSink } from "./telemetry/log.ts"
 import type { RecordSink } from "./telemetry/types.ts"
 
 const PREFIX = "[opencode-complexity-orchestrator]"
+
+type Disposable = { readonly dispose: () => Promise<void> }
+
+function hasCaps(config: Config): boolean {
+  const caps = parallelCaps(config)
+  return caps.global !== undefined || Object.keys(caps.tiers).length > 0
+}
+
+/** Runs one registration; a failure is logged and leaves that registration undefined, so setup goes on. */
+async function registerOrLog(label: string, register: () => Promise<Disposable>): Promise<Disposable | undefined> {
+  try {
+    return await register()
+  } catch (error) {
+    console.error(`${PREFIX} ${label} unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    return undefined
+  }
+}
 
 export default {
   id: "opencode-complexity-orchestrator",
@@ -41,6 +60,18 @@ export default {
     // Only a good parse has a backoff policy to apply. Older hosts without a session hook return undefined.
     const retryRegistration = parsed.ok ? await registerRetryHook(ctx, parsed.config) : undefined
 
+    // Why: ADR 0019 (parallel caps and capacity stop).
+    // Enforcement is always on for a good parse: tier workers must never start children. The gate only exists with caps.
+    let enforcementRegistration: Disposable | undefined
+    let gateRegistration: Disposable | undefined
+    if (parsed.ok) {
+      const config = parsed.config
+      enforcementRegistration = await registerOrLog("enforcement", () => registerEnforcement(ctx, config))
+      if (hasCaps(config)) {
+        gateRegistration = await registerOrLog("parallel gate", () => registerParallelGate(ctx, config))
+      }
+    }
+
     // Telemetry is on only for a good parse with the option explicitly enabled. Otherwise the sink stays
     // undefined and nothing below touches storage or the event stream for telemetry.
     const telemetryOn = parsed.ok && parsed.config.telemetry
@@ -63,6 +94,8 @@ export default {
 
     return async () => {
       telemetryController.abort()
+      await gateRegistration?.dispose()
+      await enforcementRegistration?.dispose()
       await registration.dispose()
       await retryRegistration?.dispose()
       if (metricsCleanup) await metricsCleanup()

@@ -121,17 +121,82 @@ function makeEditorDomain() {
   }
 }
 
-function makeToolDomain(throwOnTransform: boolean) {
-  if (throwOnTransform) {
-    return {
-      added: [] as Array<Record<string, any>>,
-      registrations: [] as Registration[],
-      async transform(): Promise<Registration> {
-        throw new Error("tool transform failed")
-      },
-    }
+/** A transform registration that remembers which tool ids its callback touched (add, get or update). */
+interface TouchingRegistration extends Registration {
+  readonly touched: string[]
+}
+
+/** Records a hook registration in `hooks`; `dispose` marks it disposed. */
+function recordHook(hooks: FakeHookRegistration[], name: string): FakeHookRegistration {
+  const registration: FakeHookRegistration = {
+    name,
+    disposed: false,
+    async dispose() {
+      registration.disposed = true
+    },
   }
-  return makeEditorDomain()
+  hooks.push(registration)
+  return registration
+}
+
+/**
+ * The tool domain: an editor with `add`, `get` and `update` over a host `subagent` tool (so the parallel gate can
+ * wrap it), plus the `tool.hook` registrations that the enforcement hooks use.
+ */
+function makeToolDomain(throwOnTransform: boolean) {
+  const added: Array<Record<string, any>> = []
+  const registrations: TouchingRegistration[] = []
+  const hooks: FakeHookRegistration[] = []
+  const tools = new Map<string, Record<string, any>>([["subagent", { execute: async () => ({}) }]])
+  return {
+    added,
+    registrations,
+    hooks,
+    async transform(callback: (editor: Record<string, any>) => void): Promise<Registration> {
+      if (throwOnTransform) throw new Error("tool transform failed")
+      const touched: string[] = []
+      const editor = {
+        add(definition: Record<string, any>) {
+          added.push(definition)
+          touched.push(definition.name)
+        },
+        get(id: string) {
+          touched.push(id)
+          return tools.get(id)
+        },
+        update(id: string, update: (tool: Record<string, any>) => void) {
+          touched.push(id)
+          const tool = tools.get(id)
+          if (tool !== undefined) update(tool)
+        },
+      }
+      callback(editor)
+      const registration: TouchingRegistration = {
+        touched,
+        disposed: false,
+        async dispose() {
+          registration.disposed = true
+        },
+      }
+      registrations.push(registration)
+      return registration
+    },
+    async hook(name: string, _callback: (event: unknown) => void): Promise<FakeHookRegistration> {
+      return recordHook(hooks, name)
+    },
+  }
+}
+
+/** The permission domain: `hook` records each registration; with `throwOnHook` it fails like a broken host. */
+function makePermissionDomain(throwOnHook: boolean) {
+  const hooks: FakeHookRegistration[] = []
+  return {
+    hooks,
+    async hook(name: string, _callback: (evaluation: unknown) => void): Promise<FakeHookRegistration> {
+      if (throwOnHook) throw new Error("permission hook failed")
+      return recordHook(hooks, name)
+    },
+  }
 }
 
 interface SubscribeCall {
@@ -240,17 +305,23 @@ interface Harness {
   readonly agent: ReturnType<typeof makeAgentDomain>
   readonly command: ReturnType<typeof makeEditorDomain>
   readonly tool: ReturnType<typeof makeToolDomain>
+  readonly permission: ReturnType<typeof makePermissionDomain>
   readonly session: ReturnType<typeof makeSessionDomain>
   readonly event: ReturnType<typeof makeEventDomain>
   /** How many times the plugin asked the host for the model catalog; no code path may call it in setup. */
   readonly modelListCalls: number
 }
 
-function buildHarness(options: { readonly options?: unknown; readonly toolThrows?: boolean }): Harness {
+function buildHarness(options: {
+  readonly options?: unknown
+  readonly toolThrows?: boolean
+  readonly permissionThrows?: boolean
+}): Harness {
   const storage = new FakeStorage()
   const agent = makeAgentDomain()
   const command = makeEditorDomain()
   const tool = makeToolDomain(options.toolThrows === true)
+  const permission = makePermissionDomain(options.permissionThrows === true)
   const session = makeSessionDomain()
   const event = makeEventDomain()
   let modelListCalls = 0
@@ -258,6 +329,7 @@ function buildHarness(options: { readonly options?: unknown; readonly toolThrows
     agent,
     command,
     tool,
+    permission,
     session,
     event,
     storage,
@@ -275,6 +347,7 @@ function buildHarness(options: { readonly options?: unknown; readonly toolThrows
     agent,
     command,
     tool,
+    permission,
     session,
     event,
     get modelListCalls(): number {
@@ -488,4 +561,144 @@ test("a failing registerMetrics does not stop agent registration or throw out of
   assert.equal(h.event.calls.length, 0)
 
   await cleanup()
+})
+
+// ---- Enforcement and the parallel gate ----------------------------------------------------------------------
+
+const PLUGIN_PREFIX = "[opencode-complexity-orchestrator]"
+const CAPPED = { ...VALID_OPTIONS, maxParallel: 3 }
+
+/** The transform registration that wrapped the host `subagent` tool, or undefined when no gate was registered. */
+function gateRegistration(h: Harness): TouchingRegistration | undefined {
+  return h.tool.registrations.find((registration) => registration.touched.includes("subagent"))
+}
+
+function enforcementHooks(h: Harness): FakeHookRegistration[] {
+  return [...h.tool.hooks, ...h.permission.hooks]
+}
+
+function idleHook(h: Harness): FakeHookRegistration | undefined {
+  return h.session.hooks.find((hook) => hook.name === "experimental.idle")
+}
+
+test("a good parse without caps registers enforcement and no parallel gate", async () => {
+  const h = buildHarness({ options: VALID_OPTIONS })
+  const cleanup = await start(h)
+  await wait(20)
+
+  assert.deepEqual(
+    h.permission.hooks.map((hook) => hook.name),
+    ["evaluate"],
+    "the permission hook is always on",
+  )
+  assert.deepEqual(h.tool.hooks.map((hook) => hook.name).sort(), ["execute.after", "execute.before"])
+  assert.equal(gateRegistration(h), undefined, "no subagent wrap without caps")
+  assert.equal(idleHook(h), undefined, "no experimental.idle reconciliation without caps")
+
+  await cleanup()
+})
+
+for (const [label, maxParallel] of [
+  ["an integer", 3],
+  ["an object", { high: 1 }],
+] as const) {
+  test(`caps as ${label} register enforcement and the parallel gate`, async () => {
+    const h = buildHarness({ options: { ...VALID_OPTIONS, maxParallel } })
+    const cleanup = await start(h)
+    await wait(20)
+
+    assert.equal(h.permission.hooks.length, 1)
+    assert.equal(h.tool.hooks.length, 2)
+    assert.ok(gateRegistration(h), "the subagent tool is wrapped by the gate")
+    assert.ok(idleHook(h), "the gate reconciles on experimental.idle")
+
+    await cleanup()
+  })
+}
+
+test("empty caps (maxParallel {}) register enforcement and no gate", async () => {
+  const h = buildHarness({ options: { ...VALID_OPTIONS, maxParallel: {} } })
+  const cleanup = await start(h)
+  await wait(20)
+
+  assert.equal(h.permission.hooks.length, 1)
+  assert.equal(gateRegistration(h), undefined)
+  assert.equal(idleHook(h), undefined)
+
+  await cleanup()
+})
+
+test("a bad parse registers neither enforcement nor the gate", async () => {
+  await captureErrors(async () => {
+    const h = buildHarness({ options: { telemetry: true, maxParallel: 3 } })
+    const cleanup = await start(h)
+    await wait(20)
+
+    assert.equal(h.permission.hooks.length, 0)
+    assert.equal(h.tool.hooks.length, 0)
+    assert.equal(gateRegistration(h), undefined)
+    assert.equal(idleHook(h), undefined)
+    assert.equal(h.event.calls.length, 1, "no gate event subscription either")
+
+    await cleanup()
+  })
+})
+
+test("a failing enforcement registration is logged and the parallel gate still registers", async () => {
+  await captureErrors(async (lines) => {
+    const h = buildHarness({ options: CAPPED, permissionThrows: true })
+    const cleanup = await start(h)
+    await wait(20)
+
+    assert.ok(
+      lines.some((line) => line.includes(PLUGIN_PREFIX) && line.includes("enforcement")),
+      `an enforcement line with the prefix, got ${JSON.stringify(lines)}`,
+    )
+    assert.ok(gateRegistration(h), "the gate is registered despite the enforcement failure")
+
+    await assert.doesNotReject(cleanup())
+  })
+})
+
+test("a failing parallel gate registration is logged and enforcement still registers", async () => {
+  await captureErrors(async (lines) => {
+    const h = buildHarness({ options: CAPPED, toolThrows: true })
+    const cleanup = await start(h)
+    await wait(20)
+
+    assert.ok(
+      lines.some((line) => line.includes(PLUGIN_PREFIX) && line.includes("parallel gate")),
+      `a parallel gate line with the prefix, got ${JSON.stringify(lines)}`,
+    )
+    assert.equal(h.permission.hooks.length, 1, "enforcement is registered despite the gate failure")
+    assert.equal(h.tool.hooks.length, 2)
+
+    await assert.doesNotReject(cleanup())
+  })
+})
+
+test("cleanup disposes the gate, enforcement and existing registrations, and is idempotent", async () => {
+  const h = buildHarness({ options: { ...CAPPED, telemetry: true } })
+  const cleanup = await start(h)
+  await wait(10)
+
+  const gate = gateRegistration(h)
+  const idle = idleHook(h)
+  assert.ok(gate !== undefined && idle !== undefined)
+  assert.ok(enforcementHooks(h).length === 3)
+  assert.ok(h.event.calls.length >= 2)
+
+  await cleanup()
+  await wait(10)
+
+  assert.equal(gate.disposed, true, "the gate's tool wrapper is disposed")
+  assert.equal(idle.disposed, true, "the gate's idle hook is disposed")
+  for (const hook of enforcementHooks(h)) assert.equal(hook.disposed, true, `enforcement ${hook.name} disposed`)
+  for (const hook of h.session.hooks) assert.equal(hook.disposed, true, `session hook ${hook.name} disposed`)
+  for (const registration of [...h.agent.registrations, ...h.command.registrations, ...h.tool.registrations]) {
+    assert.equal(registration.disposed, true)
+  }
+  assert.ok(h.event.calls.every((call) => call.signal?.aborted === true), "every subscription aborted")
+
+  await assert.doesNotReject(cleanup(), "a second cleanup does not throw")
 })

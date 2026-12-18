@@ -4,10 +4,15 @@ All notable changes to this project will be documented in this file, following [
 
 ## [Unreleased]
 
+### Added
+- `maxParallel` also accepts a per-tier object (`{ "global": 4, "low": 2, "medium": 1, "high": 1 }`), enforced by a runtime gate on the `subagent` tool; a full cap retries like a rate limit and ends in a Capacity stop.
+- Tier workers are denied the `subagent` action (both the `subagent` tool and Code Mode `agent()`); with caps configured, the orchestrator can no longer dispatch tier agents through `agent()`.
+
 ### Changed
 - **BREAKING:** the `backoff` option now takes a positive integer in seconds per tier — the first wait and the base of the per-tier ladder — instead of the named levels; the names `short`, `standard` and `long` are deprecated but still accepted and map to bases 3, 5 and 15. A tier with no `backoff` entry now uses OpenCode's own retry, not the `standard` ladder, so existing configurations change behaviour.
 - The rate-limit ladder is re-paced on OpenCode's retries: the wait for retry `k` is `min(base × 2^(k−1), 30 s)` — capped at 30 s per retry unless the provider's `Retry-After` is longer — and a longer `Retry-After` is used in full and uncapped, with an up-only jitter of 0 to 20%. The jitter factor, the retries, the retry count and the growth come from OpenCode.
 - **BREAKING:** the plugin no longer retries quota errors: a quota failure follows directly to a Quota stop, handled by `onBackoffExpire` (`ask` asks the user, `loop` re-dispatches). Timeouts and unreachable-network errors are left to OpenCode. ADR 0018 records the decision.
+- `maxParallel` is now enforced at dispatch time instead of being advice in the prompt. Over-cap dispatches wait through the tier's backoff ladder and can end in a Capacity stop, handled by `onBackoffExpire` like a Quota stop. The default stays no cap.
 
 ## [0.1.3] - 2026-12-16
 

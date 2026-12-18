@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { formatModel, parseModel, parseOptions } from "../../src/config.ts"
+import { formatModel, parallelCaps, parseModel, parseOptions, type Config } from "../../src/config.ts"
 
 const good = { models: { low: "acme/small", medium: "acme/mid", high: "acme/strong#max" } }
 
@@ -309,12 +309,93 @@ test("maxEscalations rejects anything that is not a positive integer", () => {
   }
 })
 
-test("maxParallel rejects anything that is not a positive integer", () => {
+const MAX_PARALLEL_SCALAR_ERROR = "maxParallel must be a positive integer (>= 1) or an object like { global: 4, high: 1 }"
+
+function parsedConfig(options: unknown): Config {
+  const result = parseOptions(options)
+  assert.ok(result.ok, `expected ${JSON.stringify(options)} to parse: ${result.ok ? "" : result.errors.join("; ")}`)
+  return (result as { ok: true; config: Config }).config
+}
+
+test("maxParallel rejects anything that is not a positive integer or an object", () => {
   for (const value of [0, -1, 2.5, "3", true, null, []]) {
     const result = parseOptions({ ...good, maxParallel: value })
     assert.ok(!result.ok, `expected failure for ${JSON.stringify(value)}`)
-    if (!result.ok) assert.deepEqual(result.errors, ["maxParallel must be a positive integer (>= 1)"])
+    if (!result.ok) assert.deepEqual(result.errors, [MAX_PARALLEL_SCALAR_ERROR])
   }
+})
+
+test("maxParallel as a number is stored and read as a global cap", () => {
+  const config = parsedConfig({ ...good, maxParallel: 3 })
+  assert.equal(config.maxParallel, 3)
+  assert.deepEqual(parallelCaps(config), { global: 3, tiers: {} })
+})
+
+test("maxParallel as a full object stores all four values and reads them as caps", () => {
+  const config = parsedConfig({ ...good, maxParallel: { global: 4, low: 2, medium: 2, high: 1 } })
+  assert.deepEqual(config.maxParallel, { global: 4, low: 2, medium: 2, high: 1 })
+  assert.deepEqual(parallelCaps(config), { global: 4, tiers: { low: 2, medium: 2, high: 1 } })
+})
+
+test("maxParallel partial objects store only the given keys and omit absent caps", () => {
+  const low = parsedConfig({ ...good, maxParallel: { low: 2 } })
+  assert.deepEqual(low.maxParallel, { low: 2 })
+  assert.deepEqual(parallelCaps(low), { tiers: { low: 2 } })
+
+  const global = parsedConfig({ ...good, maxParallel: { global: 2 } })
+  assert.deepEqual(global.maxParallel, { global: 2 })
+  assert.deepEqual(parallelCaps(global), { global: 2, tiers: {} })
+})
+
+test("maxParallel empty object means no caps", () => {
+  const config = parsedConfig({ ...good, maxParallel: {} })
+  assert.deepEqual(config.maxParallel, {})
+  assert.deepEqual(parallelCaps(config), { tiers: {} })
+})
+
+test("maxParallel keys set to undefined are absent, not stored", () => {
+  const config = parsedConfig({ ...good, maxParallel: { low: undefined } })
+  assert.deepEqual(config.maxParallel, {})
+  assert.equal("low" in (config.maxParallel as object), false)
+})
+
+test("maxParallel absent reads as no caps", () => {
+  assert.deepEqual(parallelCaps(parsedConfig(good)), { tiers: {} })
+})
+
+test("parallelCaps does not mutate the config", () => {
+  const config = parsedConfig({ ...good, maxParallel: { global: 4, high: 1 } })
+  const before = structuredClone(config)
+  parallelCaps(config)
+  assert.deepEqual(config, before)
+})
+
+test("maxParallel object rejects an unknown key", () => {
+  const result = parseOptions({ ...good, maxParallel: { huge: 1 } })
+  assert.ok(!result.ok)
+  if (!result.ok) assert.deepEqual(result.errors, ["maxParallel.huge is not a cap (use global, low, medium, high)"])
+})
+
+test("maxParallel object rejects bad values for each key", () => {
+  const cases = [
+    ["global", 0],
+    ["low", -1],
+    ["medium", 2.5],
+    ["high", "3"],
+    ["low", true],
+    ["low", null],
+    ["low", []],
+  ] as const
+  for (const [key, value] of cases) {
+    const result = parseOptions({ ...good, maxParallel: { [key]: value } })
+    assert.ok(!result.ok, `expected failure for ${key} ${JSON.stringify(value)}`)
+    if (!result.ok) assert.deepEqual(result.errors, [`maxParallel.${key} must be a positive integer (>= 1)`])
+  }
+})
+
+test("an existing options object without maxParallel still parses as no caps (backward compatible)", () => {
+  const config = parsedConfig({ ...good, telemetry: true })
+  assert.deepEqual(parallelCaps(config), { tiers: {} })
 })
 
 test("maxEscalations is listed among the valid options", () => {

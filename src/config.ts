@@ -12,6 +12,20 @@ export interface ModelRef {
   variant?: string
 }
 
+export interface MaxParallelObject {
+  global?: number
+  low?: number
+  medium?: number
+  high?: number
+}
+
+export type MaxParallel = number | MaxParallelObject
+
+export interface ParallelCaps {
+  global?: number
+  tiers: Partial<Record<Complexity, number>>
+}
+
 export interface Config {
   models: Record<Complexity, ModelRef>
   overrides: Partial<Record<Complexity, string>>
@@ -19,7 +33,7 @@ export interface Config {
   backoff: Record<Complexity, BackoffLevel | undefined>
   onBackoffExpire: Record<Complexity, ExpiryAction>
   maxEscalations: number
-  maxParallel: number | undefined
+  maxParallel: MaxParallel | undefined
   telemetry: boolean
 }
 
@@ -28,6 +42,10 @@ export type ParseResult = { ok: true; config: Config } | { ok: false; errors: st
 const OPTION_KEYS = ["models", "overrides", "backoff", "onBackoffExpire", "maxEscalations", "maxParallel", "telemetry"]
 
 const TELEMETRY_KEYS = ["replies"]
+
+const MAX_PARALLEL_KEYS = ["global", ...COMPLEXITIES]
+
+const MAX_PARALLEL_SCALAR_ERROR = "maxParallel must be a positive integer (>= 1) or an object like { global: 4, high: 1 }"
 
 const DEFAULT_ON_BACKOFF_EXPIRE: Record<Complexity, ExpiryAction> = { low: "ask", medium: "ask", high: "ask" }
 
@@ -87,6 +105,46 @@ function parseTierMap<T>(
   return result
 }
 
+// Why: ADR 0019 (parallel caps and capacity stop).
+function parseMaxParallel(raw: unknown, errors: string[]): MaxParallel | undefined {
+  if (raw === undefined) return undefined
+  if (typeof raw === "number") {
+    const parsed = parsePositiveInt(raw, "maxParallel")
+    if (parsed !== undefined && "value" in parsed) return parsed.value
+    errors.push(MAX_PARALLEL_SCALAR_ERROR)
+    return undefined
+  }
+  if (!isRecord(raw)) {
+    errors.push(MAX_PARALLEL_SCALAR_ERROR)
+    return undefined
+  }
+  const result: MaxParallelObject = {}
+  for (const key of Object.keys(raw)) {
+    if (!MAX_PARALLEL_KEYS.includes(key)) {
+      errors.push(`maxParallel.${key} is not a cap (use global, low, medium, high)`)
+      continue
+    }
+    const parsed = parsePositiveInt(raw[key], `maxParallel.${key}`)
+    if (parsed === undefined) continue
+    if ("error" in parsed) errors.push(parsed.error)
+    else result[key as keyof MaxParallelObject] = parsed.value
+  }
+  return result
+}
+
+/** The only reader of caps: modules call this instead of inspecting `maxParallel`. Does not mutate the config. */
+export function parallelCaps(config: Config): ParallelCaps {
+  const { maxParallel } = config
+  if (maxParallel === undefined) return { tiers: {} }
+  if (typeof maxParallel === "number") return { global: maxParallel, tiers: {} }
+  const tiers: Partial<Record<Complexity, number>> = {}
+  for (const tier of COMPLEXITIES) {
+    const cap = maxParallel[tier]
+    if (cap !== undefined) tiers[tier] = cap
+  }
+  return { ...(maxParallel.global === undefined ? {} : { global: maxParallel.global }), tiers }
+}
+
 export function parseOptions(options: unknown): ParseResult {
   const errors: string[] = []
   const input = options === undefined || options === null ? {} : options
@@ -143,9 +201,7 @@ export function parseOptions(options: unknown): ParseResult {
   if (parsedMaxEscalations !== undefined && "error" in parsedMaxEscalations) errors.push(parsedMaxEscalations.error)
   const maxEscalations = parsedMaxEscalations !== undefined && "value" in parsedMaxEscalations ? parsedMaxEscalations.value : 2
 
-  const parsedMaxParallel = parsePositiveInt(input.maxParallel, "maxParallel")
-  if (parsedMaxParallel !== undefined && "error" in parsedMaxParallel) errors.push(parsedMaxParallel.error)
-  const maxParallel = parsedMaxParallel !== undefined && "value" in parsedMaxParallel ? parsedMaxParallel.value : undefined
+  const maxParallel = parseMaxParallel(input.maxParallel, errors)
 
   // `true` or any valid object turns the debug log on. The object form (`{ "replies": ... }`) is how the log
   // used to be enabled; `replies` is still accepted for compatibility but has no effect.

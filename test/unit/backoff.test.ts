@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { BACKOFF_LEVELS, backoffBase, isBackoffLevel, retryDecision } from "../../src/backoff.ts"
+import { BACKOFF_LEVELS, CAPACITY_RETRIES, backoffBase, capacityWait, isBackoffLevel, retryDecision } from "../../src/backoff.ts"
 import type { BackoffLevel, RetryDecision, RetryInput } from "../../src/backoff.ts"
 
 /** A rate-limit retry that OpenCode decided to make, optionally with its own delay or a Retry-After. */
@@ -250,3 +250,53 @@ test("garbage level or random source never throws", () => {
   assert.deepEqual(loose(rateLimited(2), 3, () => Number.NaN), { retry: true, delay: 3_000 })
   assert.equal(loose(rateLimited(2), 3, () => { throw new Error("boom") }), undefined)
 })
+
+// ---- capacity waits (ADR 0019) ------------------------------------------------------------------------------
+
+test("CAPACITY_RETRIES is 10", () => {
+  assert.equal(CAPACITY_RETRIES, 10)
+})
+
+test("a configured level waits base x 2^(retry-1) s, capped at 30 s", () => {
+  const half = () => 0.5 // factor 1.0
+  assert.equal(capacityWait(1, 3, half), 3_000)
+  assert.equal(capacityWait(2, 3, half), 6_000)
+  assert.equal(capacityWait(3, 3, half), 12_000)
+  assert.equal(capacityWait(5, 3, half), 30_000)
+  assert.equal(capacityWait(10, 3, half), 30_000)
+})
+
+test("with no level, the wait follows OpenCode's schedule, capped at 10 s", () => {
+  const half = () => 0.5 // factor 1.0
+  assert.equal(capacityWait(1, undefined, half), 2_000)
+  assert.equal(capacityWait(2, undefined, half), 4_000)
+  assert.equal(capacityWait(3, undefined, half), 8_000)
+  assert.equal(capacityWait(4, undefined, half), 10_000)
+  assert.equal(capacityWait(10, undefined, half), 10_000)
+})
+
+test("the capacity jitter spans [0.8, 1.2] of the nominal wait, rounded", () => {
+  assert.equal(capacityWait(1, 3, () => 0), Math.round(3_000 * 0.8))
+  assert.equal(capacityWait(1, 3, () => 1), Math.round(3_000 * 1.2))
+  assert.equal(capacityWait(1, 3, () => 0.5), 3_000)
+  assert.equal(capacityWait(3, undefined, () => 0), Math.round(8_000 * 0.8))
+  assert.equal(capacityWait(3, undefined, () => 1), Math.round(8_000 * 1.2))
+  assert.equal(capacityWait(3, undefined, () => 0.5), 8_000)
+})
+
+test("a retry below 1 or a non-integer retry is read as floor(retry), at least the first wait", () => {
+  const half = () => 0.5
+  assert.equal(capacityWait(0, 3, half), 3_000)
+  assert.equal(capacityWait(-4, undefined, half), 2_000)
+  assert.equal(capacityWait(Number.NaN, 3, half), 3_000)
+  assert.equal(capacityWait(2.7, 3, half), 6_000)
+})
+
+test("an invalid level is treated as no level", () => {
+  const half = () => 0.5
+  for (const level of [0, 1.5, -2, "medium", null]) {
+    assert.equal(capacityWait(1, level as BackoffLevel, half), 2_000, String(level))
+    assert.equal(capacityWait(4, level as BackoffLevel, half), 10_000, String(level))
+  }
+})
+

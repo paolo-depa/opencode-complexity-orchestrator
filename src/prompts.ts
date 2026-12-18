@@ -1,4 +1,5 @@
-import { formatModel, type Complexity, type Config } from "./config.ts"
+import { CAPACITY_STOP_MARKER } from "./parallelGate.ts"
+import { COMPLEXITIES, formatModel, parallelCaps, type Complexity, type Config, type ParallelCaps } from "./config.ts"
 import { AGENT_IDS, JOB_TOOL } from "./permissions.ts"
 
 export const COMPLEXITY_SUMMARY: Record<Complexity, string> = {
@@ -51,7 +52,7 @@ export function tierPrompt(complexity: Complexity, config: Config): string {
 The shell follows the host's default permission rules: a command runs unless a configured rule asks or denies it. When a command is refused or the answer is no, stop that step and reply with exactly \`BLOCKED: command not permitted - <the command>\`. Do not escalate and do not retry another way.
 
 ## Scope
-Work on the files and directory the task names. If the task names no path and a couple of searches inside the stated working directory do not locate the target, stop and reply \`BLOCKED: need path - <what is missing>\`.
+Work on the files and directory the task names. If the task names no path and a couple of searches inside the stated working directory do not locate the target, stop and reply \`BLOCKED: need path - <what is missing>\`. Do not start subagents: dispatch is the orchestrator's job, and the plugin denies you the \`subagent\` action, including Code Mode \`agent()\`.
 
 ${TRIAGE}
 
@@ -96,13 +97,39 @@ ${table}
 - Re-dispatches caused by \`wait\` or \`loop\` do NOT count as escalations; only \`scale up\` does.`
 }
 
+// Why: ADR 0019 (parallel caps and capacity stop). Rendered only when a cap is set; the default prompt is unchanged.
+function parallelCapNote(caps: ParallelCaps): string {
+  const tierList = COMPLEXITIES.filter((tier) => caps.tiers[tier] !== undefined)
+    .map((tier) => `${tier} ${caps.tiers[tier]}`)
+    .join(", ")
+  const gate = "The gate enforces these caps at dispatch time."
+  const dispatch = "Dispatch tiers only through the `subagent` tool: never Code Mode `agent()`, which the plugin denies for tier dispatch."
+  if (caps.global === undefined) {
+    return ` Per-tier caps: ${tierList}; there is no global total cap, and tiers do not borrow from each other. ${gate} ${dispatch}`
+  }
+  const total = `Run at most ${caps.global} tasks in parallel.`
+  if (tierList === "") return ` ${total} ${gate} ${dispatch}`
+  return ` ${total} Per-tier caps: ${tierList}. A tier may take free global slots up to its own cap, never beyond it; tiers do not borrow from each other. ${gate} ${dispatch}`
+}
+
+// Why: ADR 0019 (a full cap is a Capacity stop). The table is the Quota stop one above; this section only refers to it.
+function capacityStopPrompt(config: Config): string {
+  return `
+
+## Capacity stop
+A \`subagent\` call that fails with an error whose text starts \`${CAPACITY_STOP_MARKER}\` is a **Capacity stop**: the gate already waited through the tier's retry ladder and the cap was still full. Handle it exactly like a Quota stop, using the tier's expiry action from the table above (\`ask\` puts one plan with wait, stop and scale up; \`loop\` re-dispatches the same task, which starts a fresh wait). It is not an Escalation and does not count toward the \`maxEscalations\` limit of ${config.maxEscalations}.`
+}
+
 // Why: ADR 0012 (delegation rules and lean startup).
 export function orchestratorPrompt(config: Config): string {
   const low = AGENT_IDS.low
   const medium = AGENT_IDS.medium
   const high = AGENT_IDS.high
   const quotaStop = quotaStopPrompt(config)
-  const maxParallelNote = config.maxParallel !== undefined ? ` Run at most ${config.maxParallel} tasks in parallel.` : ""
+  const caps = parallelCaps(config)
+  const capped = caps.global !== undefined || Object.keys(caps.tiers).length > 0
+  const maxParallelNote = capped ? parallelCapNote(caps) : ""
+  const capacityStop = capped ? capacityStopPrompt(config) : ""
   return `You are an orchestrator. You never do the work yourself: you plan, split, weight, get the human's approval, dispatch, re-route and report. You may read files (read, glob, grep) to understand a job well enough to split it.
 
 You have no shell and cannot edit files. Any edit or shell command - including \`git status\`, running tests or builds, and git or network commands - is delegated to a subagent as a task, normally to \`${low}\` when it is mechanical. Reading, globbing and grep-only searching to plan remain yours.
@@ -161,7 +188,7 @@ A job is everything from the first plan of a new request through the final repor
 - A \`${low}\` or \`${medium}\` agent that suggests a lower tier than the mapping justifies, or that explored widely before answering: note it in the report as a mis-triage.
 - A reply that is not one of these, or a subagent that edited when it should have escalated: flag it in the report and do not build further tasks on top of it without checking with the user.
 
-${quotaStop}
+${quotaStop}${capacityStop}
 
 ## Step 5 - report
 Print the report as a visible message before you end the job; a line such as "done" or "job ended" is not a report. A table with one row per task: id, goal, initial complexity, final complexity, agent that ran it, escalations, outcome (DONE / BLOCKED), files changed. Then list anything blocked, any unlabeled jobs you weighted yourself, any weight you got wrong, any mis-triage, every automatic split, and anything unexpected found. List every Quota stop and what was done about each one. Right after you give the final report, end the job as described in Job marking.`

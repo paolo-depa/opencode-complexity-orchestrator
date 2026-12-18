@@ -110,7 +110,19 @@ Model ids use OpenCode's own form, `provider/model` with an optional `#variant`.
 | `onBackoffExpire` | no | What the orchestrator does after a **Quota stop**, per tier: `ask` (default) prints a new plan and asks you to wait, stop or scale up; `loop` re-dispatches the same task by itself with no cap, for unattended runs. For example `{ "low": "loop", "medium": "ask", "high": "ask" }`. A missing tier is `ask`. Quota errors are no longer retried by the plugin, so a quota stop follows the failed dispatch directly. See [Quota backoff](#quota-backoff). |
 | `telemetry` | no | Off by default. `true` keeps a small debug log of failures in the plugin's storage; the object forms `{}` and `{ "replies": ... }` are still accepted for backward compatibility, but `replies` is ignored. See [Debug log (optional)](#debug-log-optional). |
 | `maxEscalations` | no | Max escalations per task before the orchestrator reports it blocked. Default 2. |
-| `maxParallel` | no | Cap on how many independent tasks are dispatched in parallel. Default: no cap. |
+| `maxParallel` | no | Caps on concurrent dispatches. A positive integer caps the total; an object `{ "global": 4, "low": 2, "medium": 1, "high": 1 }` adds per-tier caps, each optional. A tier grows into free global slots up to its own cap, never beyond, and tiers never borrow. Enforced at dispatch time; default: no cap. See [Parallel caps](#parallel-caps). |
+
+### Parallel caps
+
+`maxParallel` is enforced at dispatch time, not by prompt advice. With no value (or `{}`) there is no cap and no gate.
+
+- A running dispatch counts against its tier cap and the global cap.
+- A tier may use free global slots up to its own cap, never beyond it; tiers do not borrow from each other.
+- A missing tier or `global` entry imposes no limit on that dimension.
+
+When a cap is full, the `subagent` tool call waits and retries with the tier's `backoff` policy (or OpenCode's default 2 s–10 s schedule, 10 retries). If it is still full, the dispatch ends in a **Capacity stop**: no worker started, the call reports `CAPACITY STOP: <scope> is at its parallel cap`, and the orchestrator handles it like a Quota stop through `onBackoffExpire` (`ask` or `loop`). It is not an escalation and does not count toward `maxEscalations`.
+
+Tier workers may not start subagents: the plugin denies the `subagent` action to them, closing both the tool and Code Mode `agent()`. With caps configured, the orchestrator can only dispatch tier agents through the `subagent` tool; `agent()` for a tier is denied, while Code Mode stays available for other work. See [ADR 0019](docs/adr/0019-parallel-caps-and-capacity-stop.md).
 
 Unknown options and malformed option values are errors, so a mistake in the configuration shape cannot pass silently. Model ids are not checked at startup, so a mistyped id shows up as a failed dispatch the first time that tier runs.
 
@@ -300,7 +312,7 @@ npm run typecheck
 
 `@opencode/plugin` is a development-only dependency used for types; the plugin imports it with `import type` and has no runtime dependencies. `test/unit/load.test.ts` guards that rule: it loads the plugin from a copy of `src/` with no `node_modules` and checks that every import is a `node:` builtin or a relative file. `oxlint` is also development-only; `.oxlintrc.json` holds its rules.
 
-A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results. It also loads the `maxEscalations`/`maxParallel` options in the scratch config and exercises `/metrics save` and `/iamhere` through the server's command API.
+A manual end-to-end test uses your own models and costs tokens. It runs the orchestrator on a scratch repository: first it checks that a plan appears and nothing is dispatched, then it sends "go" and checks the results. It also loads the `maxEscalations` and `maxParallel` (global and per-tier) options in the scratch config and exercises `/metrics save` and `/iamhere` through the server's command API.
 
 ```sh
 CX_LOW=provider/small CX_MEDIUM=provider/mid CX_HIGH=provider/strong test/e2e/run.sh

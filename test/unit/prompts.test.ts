@@ -4,6 +4,7 @@ import { orchestratorPrompt, setupNeededPrompt, tierPrompt } from "../../src/pro
 import { ASSESS_MARKER, IAMHERE_MARKER, METRICS_MARKER, assessmentRubric } from "../../src/metrics/messages.ts"
 import { JOB_TOOL, IAMHERE_TOOL } from "../../src/permissions.ts"
 import { parseOptions, type Complexity } from "../../src/config.ts"
+import { CAPACITY_STOP_MARKER } from "../../src/parallelGate.ts"
 
 function config(extra: Record<string, unknown> = {}) {
   const result = parseOptions({ models: { low: "acme/small", medium: "acme/mid", high: "acme/strong" }, ...extra })
@@ -110,7 +111,7 @@ test("splits re-dispatch automatically while escalations and Quota-stop choices 
 test("tier prompts invite no delegation", () => {
   for (const tier of ["low", "medium", "high"] as const) {
     const prompt = tierPrompt(tier, config())
-    assert.ok(!/delegat|subagent/i.test(prompt), tier)
+    assert.ok(!/delegat/i.test(prompt), tier)
   }
 })
 
@@ -224,4 +225,67 @@ test("maxEscalations of 1 is reflected in both escalation sentences", () => {
 test("maxParallel of 1 renders the cap note", () => {
   const prompt = orchestratorPrompt(config({ maxParallel: 1 }))
   assert.match(prompt, /Run at most 1 tasks in parallel/)
+})
+
+const SUBAGENT_ONLY = "Dispatch tiers only through the `subagent` tool: never Code Mode `agent()`"
+const NO_SUBAGENT_TIER = "Do not start subagents: dispatch is the orchestrator's job, and the plugin denies you the `subagent` action, including Code Mode `agent()`."
+
+test("default config adds no cap, Capacity stop or gate text to the orchestrator prompt", () => {
+  for (const extra of [{}, { maxParallel: {} }, { maxParallel: undefined }]) {
+    const prompt = orchestratorPrompt(config(extra))
+    for (const text of ["Run at most", "CAPACITY STOP", CAPACITY_STOP_MARKER, "Capacity stop", "agent()", "Per-tier caps", "tiers do not borrow"]) {
+      assert.ok(!prompt.includes(text), `default prompt leaked ${text}`)
+    }
+    assert.doesNotMatch(prompt, /\bgate\b/)
+  }
+})
+
+test("numeric maxParallel renders the global phrase, the Capacity stop and the subagent-only rule", () => {
+  const prompt = orchestratorPrompt(config({ maxParallel: 3 }))
+  assert.ok(prompt.includes("Run at most 3 tasks in parallel"))
+  assert.ok(prompt.includes(CAPACITY_STOP_MARKER))
+  assert.ok(prompt.includes("## Capacity stop"))
+  assert.ok(prompt.includes(SUBAGENT_ONLY))
+  assert.ok(!prompt.includes("[object Object]"))
+})
+
+test("object maxParallel lists per-tier caps, the growth rule and the Capacity stop", () => {
+  const prompt = orchestratorPrompt(config({ maxParallel: { global: 4, low: 2, medium: 1 } }))
+  assert.ok(prompt.includes("Run at most 4 tasks in parallel"))
+  assert.ok(prompt.includes("low 2"))
+  assert.ok(prompt.includes("medium 1"))
+  assert.ok(prompt.includes("A tier may take free global slots up to its own cap, never beyond it; tiers do not borrow from each other."))
+  assert.ok(prompt.includes("The gate enforces these caps at dispatch time."))
+  assert.ok(prompt.includes(CAPACITY_STOP_MARKER))
+  assert.ok(prompt.includes(SUBAGENT_ONLY))
+  assert.ok(!prompt.includes("[object Object]"))
+  // The Capacity stop refers to the existing expiry table rather than repeating it.
+  assert.ok(prompt.includes("using the tier's expiry action from the table above"))
+  assert.equal(prompt.split("| Complexity | expiry action |").length - 1, 1)
+})
+
+test("tier-only maxParallel states there is no global total cap and claims no global limit", () => {
+  const prompt = orchestratorPrompt(config({ maxParallel: { high: 1 } }))
+  assert.ok(prompt.includes("high 1"))
+  assert.ok(prompt.includes("there is no global total cap"))
+  assert.ok(!prompt.includes("Run at most"))
+  assert.ok(prompt.includes(CAPACITY_STOP_MARKER))
+  assert.ok(!prompt.includes("[object Object]"))
+})
+
+test("Capacity stop shows the configured expiry actions through the existing table", () => {
+  const prompt = orchestratorPrompt(config({ maxParallel: { low: 2, medium: 1 }, onBackoffExpire: { low: "loop", medium: "ask", high: "loop" } }))
+  assert.match(prompt, /\| low \| loop \|/)
+  assert.match(prompt, /\| medium \| ask \|/)
+  assert.match(prompt, /\| high \| loop \|/)
+  assert.match(prompt, /`loop` re-dispatches the same task, which starts a fresh wait/)
+  assert.match(prompt, /does not count toward the `maxEscalations` limit of 2/)
+})
+
+test("tier prompts for every tier forbid starting subagents, and the orchestrator prompt does not get that sentence", () => {
+  for (const complexity of COMPLEXITIES) {
+    assert.ok(tierPrompt(complexity, config()).includes(NO_SUBAGENT_TIER), `${complexity} tier lacks the no-subagent sentence`)
+    assert.ok(tierPrompt(complexity, config({ maxParallel: 2 })).includes(NO_SUBAGENT_TIER))
+  }
+  assert.ok(!orchestratorPrompt(config({ maxParallel: 2 })).includes(NO_SUBAGENT_TIER))
 })

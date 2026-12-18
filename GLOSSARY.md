@@ -36,6 +36,10 @@ _Avoid_: Proposal, breakdown
 A group of tasks of one job that have no dependency on each other and run in parallel. Waves run in order; a task that depends on another is in a later wave.
 _Avoid_: Stage, phase, batch, step
 
+**Parallel cap**:
+The maximum number of running dispatches, set globally (`maxParallel` as a number or `global`) and optionally per tier. A tier may take free global slots up to its own cap and never beyond it; tiers do not borrow. The plugin enforces the caps at dispatch time.
+_Avoid_: Concurrency limit, parallelism setting
+
 **Plan exhausted**:
 The state in which every task of a job, including re-planned ones, has reached a terminal state and the final report has been given. It is what ends a job.
 _Avoid_: Done, finished
@@ -63,6 +67,10 @@ _Avoid_: Profile, aggressiveness
 **Quota stop**:
 A dispatch that ended with a rate-limit or quota error the worker could not clear. Quota errors are not retried by the plugin, so they stop with no wait; a rate-limit error is one whose backoff ladder ran out (OpenCode's retry limit). The orchestrator recognises it from the dispatch having failed (the host's `state="error"` signal) plus the wording of the error. It is not an Escalation and not a Blocked reply, and the orchestrator never calls it either.
 _Avoid_: Blocked, rate-limit failure, provider error
+
+**Capacity stop**:
+A `subagent` call refused because a parallel cap stayed full through the tier's retry ladder; no worker started. It is handled like a Quota stop through `onBackoffExpire`, is not an Escalation and does not count toward `maxEscalations`.
+_Avoid_: Full, throttled, blocked
 
 **Expiry action**:
 What the orchestrator does after a Quota stop, set per tier: `ask` (the default) puts a new plan to the user with the choices wait, stop and scale up; `loop` re-dispatches the same task by itself, without limit, until the user stops the run.

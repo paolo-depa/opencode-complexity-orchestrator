@@ -81,6 +81,16 @@ function draw(random: () => number): number {
   return Number.isFinite(value) ? Math.min(Math.max(value, 0), 1) : 0.5
 }
 
+/** The multiplicative jitter factor, uniform in [0.8, 1.2]. */
+function jitterFactor(random: () => number): number {
+  return FACTOR_MIN + (FACTOR_MAX - FACTOR_MIN) * draw(random)
+}
+
+/** The nominal wait of the k-th retry (k from 1): min(first × 2^(k−1), cap). */
+function nominalWaitMs(firstMs: number, capMs: number, k: number): number {
+  return Math.min(firstMs * 2 ** (k - 1), capMs)
+}
+
 /**
  * The jitter factor OpenCode applied to its own gap for this retry, recovered from the delay it decided on.
  * Returns undefined when the delay is missing or its ratio to the nominal gap is outside [0.8, 1.2].
@@ -129,13 +139,13 @@ export function retryDecision(
     if (failure !== "rate-limit") return undefined
 
     const k = attempt - 1
-    const nominal = Math.min(base * BASE_UNIT_MS * 2 ** (k - 1), MAX_WAIT_MS)
+    const nominal = nominalWaitMs(base * BASE_UNIT_MS, MAX_WAIT_MS, k)
     const retryAfter =
       typeof raw.retryAfterMs === "number" && Number.isFinite(raw.retryAfterMs) ? raw.retryAfterMs : undefined
 
     // OpenCode's delay carries its own jitter factor only when it did not come from Retry-After.
     let factor = retryAfter === undefined ? derivedFactor(opencode.delay, k) : undefined
-    if (factor === undefined) factor = FACTOR_MIN + (FACTOR_MAX - FACTOR_MIN) * draw(random)
+    if (factor === undefined) factor = jitterFactor(random)
     const wait = Math.round(nominal * factor)
 
     if (retryAfter === undefined || retryAfter <= wait) return { retry: true, delay: wait }
@@ -145,3 +155,26 @@ export function retryDecision(
     return undefined
   }
 }
+
+/** A parallel-capacity refusal is retried at most this many times per dispatch. */
+export const CAPACITY_RETRIES = 10
+
+/**
+ * The wait before capacity retry `retry` (1-based, the first wait after the first refusal), in milliseconds.
+ * With a configured level it is min(base × 2^(retry−1), 30 s); with no level it is OpenCode 2.4.5's ModelRetry
+ * schedule, min(2 s × 2^(retry−1), 10 s). Either nominal is then jittered by the same [0.8, 1.2] factor.
+ * A retry below 1 or a non-integer is read as the first wait for 1 and as floor(retry) otherwise, and an
+ * invalid level is treated as no level, so the function never throws.
+ */
+// Why: ADR 0019 (parallel caps and capacity stop).
+export function capacityWait(retry: number, level: BackoffLevel | undefined, random: () => number = defaultRandom): number {
+  const k = Number.isNaN(retry) ? 1 : Math.max(1, Math.floor(retry))
+  const base = backoffBase(level)
+  const nominal =
+    base === undefined
+      ? nominalWaitMs(OPENCODE_BASE_MS, OPENCODE_CAP_MS, k)
+      : nominalWaitMs(base * BASE_UNIT_MS, MAX_WAIT_MS, k)
+  return Math.round(nominal * jitterFactor(random))
+}
+
+
