@@ -168,21 +168,25 @@ test("each tier map rejects an unknown key with the same not-a-complexity messag
 
 // ---- backoff levels --------------------------------------------------------------------------------------
 
-const standardBackoff = { low: "standard", medium: "standard", high: "standard" }
-
-test("backoff defaults to standard for every tier when absent", () => {
+test("backoff is undefined for every tier when absent (OpenCode's default applies)", () => {
   const result = parseOptions(good)
   assert.ok(result.ok)
-  if (result.ok) assert.deepEqual(result.config.backoff, standardBackoff)
+  if (result.ok) assert.deepEqual(result.config.backoff, { low: undefined, medium: undefined, high: undefined })
 })
 
-test("backoff partial map keeps the standard defaults for the other tiers", () => {
-  const result = parseOptions({ ...good, backoff: { low: "short", high: "long" } })
+test("backoff partial map leaves the other tiers undefined", () => {
+  const result = parseOptions({ ...good, backoff: { low: 1, high: 3 } })
   assert.ok(result.ok)
-  if (result.ok) assert.deepEqual(result.config.backoff, { low: "short", medium: "standard", high: "long" })
+  if (result.ok) assert.deepEqual(result.config.backoff, { low: 1, medium: undefined, high: 3 })
 })
 
-test("backoff accepts all three levels for every tier", () => {
+test("backoff accepts positive integers in seconds", () => {
+  const result = parseOptions({ ...good, backoff: { low: 1, medium: 30, high: 7 } })
+  assert.ok(result.ok)
+  if (result.ok) assert.deepEqual(result.config.backoff, { low: 1, medium: 30, high: 7 })
+})
+
+test("backoff accepts the named levels as strings", () => {
   const result = parseOptions({ ...good, backoff: { low: "short", medium: "standard", high: "long" } })
   assert.ok(result.ok)
   if (result.ok) assert.deepEqual(result.config.backoff, { low: "short", medium: "standard", high: "long" })
@@ -192,7 +196,7 @@ test("backoff rejects a non-object", () => {
   for (const value of ["short", [], 3, true]) {
     const result = parseOptions({ ...good, backoff: value })
     assert.ok(!result.ok, `expected failure for ${JSON.stringify(value)}`)
-    if (!result.ok) assert.deepEqual(result.errors, ['backoff must be an object like { low: "short", high: "long" }'])
+    if (!result.ok) assert.deepEqual(result.errors, ["backoff must be an object like { low: 1, high: 3 }"])
   }
 })
 
@@ -202,10 +206,13 @@ test("backoff rejects a key that is not a complexity", () => {
   if (!result.ok) assert.deepEqual(result.errors, ["backoff.huge is not a complexity (use low, medium, high)"])
 })
 
-test("backoff rejects a value that is not a level", () => {
-  const result = parseOptions({ ...good, backoff: { low: "forever" } })
-  assert.ok(!result.ok)
-  if (!result.ok) assert.deepEqual(result.errors, ['backoff.low must be "short", "standard" or "long"'])
+test("backoff rejects a value that is not a positive integer or a named level", () => {
+  for (const value of [0, -1, 2.5, "medium", "forever", true, null, "3", []]) {
+    const result = parseOptions({ ...good, backoff: { low: value } })
+    assert.ok(!result.ok, `expected failure for ${JSON.stringify(value)}`)
+    if (!result.ok)
+      assert.deepEqual(result.errors, ['backoff.low must be a positive integer (seconds) or "short", "standard" or "long"'])
+  }
 })
 
 test("backoff is listed among the valid options", () => {
@@ -217,7 +224,7 @@ test("backoff is listed among the valid options", () => {
 test("an existing options object without backoff still parses (backward compatible)", () => {
   const result = parseOptions({ ...good, telemetry: true })
   assert.ok(result.ok)
-  if (result.ok) assert.deepEqual(result.config.backoff, standardBackoff)
+  if (result.ok) assert.deepEqual(result.config.backoff, { low: undefined, medium: undefined, high: undefined })
 })
 
 // ---- onBackoffExpire --------------------------------------------------------------------------------------

@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file, following [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **BREAKING:** the `backoff` option now takes a positive integer in seconds per tier — the first wait and the base of the per-tier ladder — instead of the named levels; the names `short`, `standard` and `long` are deprecated but still accepted and map to bases 3, 5 and 15. A tier with no `backoff` entry now uses OpenCode's own retry, not the `standard` ladder, so existing configurations change behaviour.
+- The rate-limit ladder is re-paced on OpenCode's retries: the wait for retry `k` is `min(base × 2^(k−1), 30 s)` — capped at 30 s per retry unless the provider's `Retry-After` is longer — and a longer `Retry-After` is used in full and uncapped, with an up-only jitter of 0 to 20%. The jitter factor, the retries, the retry count and the growth come from OpenCode.
+- **BREAKING:** the plugin no longer retries quota errors: a quota failure follows directly to a Quota stop, handled by `onBackoffExpire` (`ask` asks the user, `loop` re-dispatches). Timeouts and unreachable-network errors are left to OpenCode. ADR 0018 records the decision.
+
 ## [0.1.3] - 2026-12-16
 
 ### Added

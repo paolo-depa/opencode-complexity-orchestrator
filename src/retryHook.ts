@@ -39,9 +39,11 @@ export async function registerRetryHook(
   return session.hook("retry", (event) => {
     try {
       const tier = tierOfAgent(event.agent)
-      // Why: ADR 0009 (reactive quota backoff).
       if (tier === undefined) return
-      const decision = retryDecision({ error: event.error, attempt: event.attempt }, config.backoff[tier])
+      // An unset tier inherits OpenCode's default: no decision is assigned.
+      const level = config.backoff[tier]
+      if (level === undefined) return
+      const decision = retryDecision({ error: event.error, attempt: event.attempt, decision: event.decision }, level)
       if (decision !== undefined) event.decision = decision
     } catch {
       // A retry hook must never throw into the host loop.

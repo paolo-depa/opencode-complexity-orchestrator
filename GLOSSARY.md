@@ -53,15 +53,15 @@ The reply `BLOCKED: command not permitted - <command>` a worker gives when a she
 _Avoid_: Permission error, refusal escalation
 
 **Backoff ladder**:
-The list of waits a worker makes, one per retry, when its model answers with a rate-limit or quota error. A retry that would exceed the ladder, or a provider that asks for a longer wait than the ladder's last step, ends the retrying so the failure reaches the orchestrator, which then acts per the Expiry action.
+The waits a worker with a `backoff` entry makes, one per retry, when its model answers with a rate-limit (HTTP 429) error: `min(base × 2^(k−1), 30 s)` per retry, times OpenCode's jitter factor, with a provider wait (`Retry-After`) longer than that used in full and uncapped. The retries, the retry count and the growth are OpenCode's; when they run out the failure reaches the orchestrator, which then acts per the Expiry action. Quota errors are not retried by the plugin.
 _Avoid_: Retry policy, throttle
 
 **Backoff level**:
-The named length of a tier's backoff ladder: `short`, `standard` (the default) or `long`. The user sets one level per tier.
+The integer base, in seconds, of a tier's backoff ladder: the first wait and the base of the growth. The deprecated names `short` (3), `standard` (5) and `long` (15) still work. A tier with no entry uses OpenCode's own retry.
 _Avoid_: Profile, aggressiveness
 
 **Quota stop**:
-A dispatch that ended because the provider refused it with a rate-limit or quota error after the backoff ladder ran out. The orchestrator recognises it from the dispatch having failed (the host's `state="error"` signal) plus the wording of the error. It is not an Escalation and not a Blocked reply, and the orchestrator never calls it either.
+A dispatch that ended with a rate-limit or quota error the worker could not clear. Quota errors are not retried by the plugin, so they stop with no wait; a rate-limit error is one whose backoff ladder ran out (OpenCode's retry limit). The orchestrator recognises it from the dispatch having failed (the host's `state="error"` signal) plus the wording of the error. It is not an Escalation and not a Blocked reply, and the orchestrator never calls it either.
 _Avoid_: Blocked, rate-limit failure, provider error
 
 **Expiry action**:

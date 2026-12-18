@@ -1,27 +1,29 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { BACKOFF_LEVELS, isBackoffLevel, retryDecision } from "../../src/backoff.ts"
+import { BACKOFF_LEVELS, backoffBase, isBackoffLevel, retryDecision } from "../../src/backoff.ts"
 import type { BackoffLevel, RetryDecision, RetryInput } from "../../src/backoff.ts"
 
-const WAITS: Record<BackoffLevel, readonly number[]> = {
-  short: [3_000, 6_000, 12_000, 24_000, 48_000],
-  standard: [5_000, 10_000, 20_000, 40_000, 80_000],
-  long: [15_000, 30_000, 60_000, 120_000, 240_000],
-}
-
-function rateLimited(attempt: number, retryAfterMs?: number): RetryInput {
+/** A rate-limit retry that OpenCode decided to make, optionally with its own delay or a Retry-After. */
+function rateLimited(
+  attempt: number,
+  options: { readonly retryAfterMs?: number; readonly delay?: number; readonly retry?: boolean } = {},
+): RetryInput {
   return {
     error: {
       type: "rate_limit",
       status: 429,
-      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+      ...(options.retryAfterMs === undefined ? {} : { retryAfterMs: options.retryAfterMs }),
     },
     attempt,
+    decision: {
+      retry: options.retry ?? true,
+      ...(options.delay === undefined ? {} : { delay: options.delay }),
+    },
   }
 }
 
 /** Calls retryDecision with runtime garbage the type system would normally reject. */
-function loose(input: unknown, level: unknown = "short", random: unknown = () => 0.5): unknown {
+function loose(input: unknown, level: unknown = 3, random: unknown = () => 0.5): unknown {
   return retryDecision(input as RetryInput, level as BackoffLevel, random as () => number)
 }
 
@@ -37,125 +39,189 @@ function delayOf(decision: RetryDecision | undefined): number {
   return (decision as { readonly retry: true; readonly delay: number }).delay
 }
 
-// ---- isBackoffLevel -----------------------------------------------------------------------------------------
-
-test("isBackoffLevel accepts each level and rejects everything else", () => {
-  for (const level of BACKOFF_LEVELS) assert.equal(isBackoffLevel(level), true)
-  assert.equal(isBackoffLevel("medium"), false)
-  assert.equal(isBackoffLevel(""), false)
-  assert.equal(isBackoffLevel(undefined), false)
-  assert.equal(isBackoffLevel(null), false)
-  assert.equal(isBackoffLevel(1), false)
-  assert.equal(isBackoffLevel({ level: "short" }), false)
-})
-
-// ---- waits per level ----------------------------------------------------------------------------------------
-
-for (const level of BACKOFF_LEVELS) {
-  test(`retryDecision uses the ${level} waits at full jitter`, () => {
-    WAITS[level].forEach((wait, index) => {
-      const decision = retryDecision(rateLimited(index + 2), level, () => 1)
-      assert.deepEqual(decision, { retry: true, delay: wait })
-    })
-  })
+const forbidden = (): number => {
+  throw new Error("the random source must not be drawn here")
 }
 
-test("retryDecision maps attempt 2 to the level's first wait", () => {
-  assert.deepEqual(retryDecision(rateLimited(2), "short", () => 1), { retry: true, delay: 3_000 })
-  assert.deepEqual(retryDecision(rateLimited(2), "standard", () => 1), { retry: true, delay: 5_000 })
-  assert.deepEqual(retryDecision(rateLimited(2), "long", () => 1), { retry: true, delay: 15_000 })
+// ---- levels -------------------------------------------------------------------------------------------------
+
+test("the deprecated names map to 3, 5 and 15", () => {
+  assert.deepEqual([...BACKOFF_LEVELS], ["short", "standard", "long"])
+  assert.equal(backoffBase("short"), 3)
+  assert.equal(backoffBase("standard"), 5)
+  assert.equal(backoffBase("long"), 15)
 })
 
-// ---- jitter -------------------------------------------------------------------------------------------------
+test("an integer level is its own base", () => {
+  assert.equal(backoffBase(1), 1)
+  assert.equal(backoffBase(40), 40)
+})
 
-test("the first wait never drops below the 3 s floor", () => {
-  for (const level of BACKOFF_LEVELS) {
-    for (const r of [0, 0.5, 0.999]) {
-      const delay = delayOf(retryDecision(rateLimited(2), level, () => r))
-      assert.ok(delay >= 3_000, `${level} at random ${r} produced ${delay}`)
-      if (level === "short") assert.equal(delay, 3_000)
+test("isBackoffLevel accepts positive integers and the deprecated names, and rejects everything else", () => {
+  for (const level of [...BACKOFF_LEVELS, 1, 3, 15, 60]) assert.equal(isBackoffLevel(level), true, String(level))
+  for (const level of [0, -1, 1.5, Number.NaN, "medium", "", "3", undefined, null, {}]) {
+    assert.equal(isBackoffLevel(level), false, String(level))
+    assert.equal(backoffBase(level), undefined, String(level))
+  }
+})
+
+test("a deprecated name behaves exactly as its integer base", () => {
+  const cases: Array<[string, number]> = [
+    ["short", 3],
+    ["standard", 5],
+    ["long", 15],
+  ]
+  for (const [name, base] of cases) {
+    for (let attempt = 2; attempt <= 12; attempt++) {
+      for (const random of [0, 0.5, 1]) {
+        const input = rateLimited(attempt, { delay: 1 })
+        assert.deepEqual(
+          retryDecision(input, name as BackoffLevel, () => random),
+          retryDecision(input, base, () => random),
+          `${name} at attempt ${attempt}, random ${random}`,
+        )
+      }
     }
   }
 })
 
-test("equal jitter spans half the step up to just under the full step", () => {
-  // short step 3 is 12_000: high enough that the 3 s floor does not bite.
-  assert.equal(delayOf(retryDecision(rateLimited(4), "short", () => 0)), 6_000)
-  assert.equal(delayOf(retryDecision(rateLimited(4), "short", () => 0.999)), 11_994)
-})
+// ---- integer base ladder ------------------------------------------------------------------------------------
 
-// ---- attempt index and exhaustion ---------------------------------------------------------------------------
-
-test("attempt below 2 yields no decision", () => {
-  assert.equal(retryDecision(rateLimited(1), "short"), undefined)
-  assert.equal(retryDecision(rateLimited(0), "short"), undefined)
-  assert.equal(retryDecision(rateLimited(-5), "short"), undefined)
-})
-
-for (const level of BACKOFF_LEVELS) {
-  test(`retryDecision exhausts the ${level} waits`, () => {
-    const lastValid = WAITS[level].length + 1
-    const decision = retryDecision(rateLimited(lastValid), level, () => 1)
-    assert.deepEqual(decision, { retry: true, delay: WAITS[level][WAITS[level].length - 1] })
-    assert.deepEqual(retryDecision(rateLimited(lastValid + 1), level, () => 1), { retry: false })
+for (const base of [1, 3, 5, 15, 40]) {
+  test(`base ${base}: retries 1..10 wait min(${base} x 2^(k-1), 30 s) at factors 0.8 and 1.2`, () => {
+    for (let k = 1; k <= 10; k++) {
+      const attempt = k + 1
+      const nominal = Math.min(base * 1_000 * 2 ** (k - 1), 30_000)
+      // No decision.delay, so the plugin's own draw applies: random 0 is factor 0.8, random 1 is factor 1.2.
+      assert.deepEqual(retryDecision(rateLimited(attempt), base, () => 0), {
+        retry: true,
+        delay: Math.round(nominal * 0.8),
+      }, `base ${base}, retry ${k}, factor 0.8`)
+      assert.deepEqual(retryDecision(rateLimited(attempt), base, () => 1), {
+        retry: true,
+        delay: Math.round(nominal * 1.2),
+      }, `base ${base}, retry ${k}, factor 1.2`)
+    }
   })
 }
 
-// ---- ask threshold ------------------------------------------------------------------------------------------
+test("the first retry waits the base times the jitter factor", () => {
+  assert.deepEqual(retryDecision(rateLimited(2), 15, () => 0.5), { retry: true, delay: 15_000 })
+  assert.deepEqual(retryDecision(rateLimited(2), 30, () => 0), { retry: true, delay: 24_000 })
+})
 
-for (const level of BACKOFF_LEVELS) {
-  test(`retryDecision respects the ${level} ask threshold`, () => {
-    const threshold = WAITS[level][WAITS[level].length - 1]
-    assert.deepEqual(retryDecision(rateLimited(2, threshold + 1), level, () => 0), { retry: false })
-    assert.deepEqual(retryDecision(rateLimited(2, threshold), level, () => 0), { retry: true, delay: threshold })
+test("the nominal wait is capped at 30 s from retry 2 onwards for base 15", () => {
+  // Retry 1 is 15 s before the cap applies: 12 000 ms at factor 0.8.
+  assert.equal(delayOf(retryDecision(rateLimited(2), 15, () => 0)), 12_000)
+  for (let attempt = 3; attempt <= 11; attempt++) {
+    assert.equal(delayOf(retryDecision(rateLimited(attempt), 15, () => 0)), 24_000, `attempt ${attempt} low`)
+    assert.equal(delayOf(retryDecision(rateLimited(attempt), 15, () => 1)), 36_000, `attempt ${attempt} high`)
+  }
+})
+
+test("the plugin does not limit the number of retries: attempt 11 is still paced", () => {
+  assert.deepEqual(retryDecision(rateLimited(11), 3, () => 0.5), { retry: true, delay: 30_000 })
+  assert.deepEqual(retryDecision(rateLimited(25), 3, () => 0.5), { retry: true, delay: 30_000 })
+})
+
+// ---- OpenCode's delay as the jitter factor ------------------------------------------------------------------
+
+test("OpenCode's own delay supplies the factor when it is in range, without drawing", () => {
+  // Retry 1: OpenCode's nominal gap is 2 000 ms. A delay of 1 600 ms is factor 0.8, of 2 000 ms factor 1.
+  assert.deepEqual(retryDecision(rateLimited(2, { delay: 1_600 }), 30, forbidden), { retry: true, delay: 24_000 })
+  assert.deepEqual(retryDecision(rateLimited(2, { delay: 2_000 }), 30, forbidden), { retry: true, delay: 30_000 })
+  // Retry 5: OpenCode's nominal gap is capped at 10 000 ms. A delay of 11 000 ms is factor 1.1 on the 30 s cap.
+  assert.deepEqual(retryDecision(rateLimited(6, { delay: 11_000 }), 15, forbidden), { retry: true, delay: 33_000 })
+})
+
+test("the derived factor is accepted at the tolerance edge", () => {
+  // A ratio of 0.799 is inside the 0.001 tolerance, so the derived factor is used: 30 s x 0.799 = 23 970 ms.
+  assert.deepEqual(retryDecision(rateLimited(2, { delay: 1_598 }), 30, forbidden), { retry: true, delay: 23_970 })
+})
+
+test("the fallback draw is used when OpenCode's delay is out of range", () => {
+  // Ratio 0.79 is below 0.8 minus the tolerance; ratio 1.3 is above 1.2 plus it.
+  assert.deepEqual(retryDecision(rateLimited(2, { delay: 1_580 }), 30, () => 0), { retry: true, delay: 24_000 })
+  assert.deepEqual(retryDecision(rateLimited(2, { delay: 1_580 }), 30, () => 1), { retry: true, delay: 36_000 })
+  assert.deepEqual(retryDecision(rateLimited(2, { delay: 2_600 }), 30, () => 1), { retry: true, delay: 36_000 })
+})
+
+test("the fallback draw is used when OpenCode's delay is missing or unusable", () => {
+  for (const delay of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.deepEqual(retryDecision(rateLimited(2, { delay }), 30, () => 1), { retry: true, delay: 36_000 }, String(delay))
+  }
+  assert.deepEqual(retryDecision(rateLimited(2), 30, () => 1), { retry: true, delay: 36_000 })
+})
+
+test("the fallback draw is used when the error carries a Retry-After", () => {
+  // Retry-After 10 ms is shorter than the wait, so the wait applies. The delay 2 000 ms would have been in range,
+  // but it is not used because Retry-After is present: the factor is drawn (0.5 gives factor 1).
+  assert.deepEqual(retryDecision(rateLimited(2, { retryAfterMs: 10, delay: 2_000 }), 30, sequence(0.5, 0)), {
+    retry: true,
+    delay: 30_000,
   })
-}
-
-test("retryAfterMs larger than the wait but within the threshold becomes the delay", () => {
-  assert.deepEqual(retryDecision(rateLimited(2, 7_000), "short", () => 0), { retry: true, delay: 7_000 })
 })
 
-test("a retry-after within the threshold is always honored", () => {
-  const lower = delayOf(retryDecision(rateLimited(2, 7_000), "short", sequence(0, 0)))
-  assert.ok(lower >= 7_000)
-  const upper = delayOf(retryDecision(rateLimited(2, 7_000), "short", sequence(0, 0.999)))
-  assert.ok(upper >= 7_000)
+// ---- Retry-After --------------------------------------------------------------------------------------------
+
+test("a Retry-After longer than the wait is used in full, uncapped, with up-only jitter", () => {
+  // The first draw is the factor (0.5 gives 1), the second is the Retry-After jitter.
+  assert.equal(delayOf(retryDecision(rateLimited(2, { retryAfterMs: 3_600_000 }), 15, sequence(0.5, 0))), 3_600_000)
+  assert.equal(delayOf(retryDecision(rateLimited(2, { retryAfterMs: 3_600_000 }), 15, sequence(0.5, 1))), 4_320_000)
 })
 
-test("retry-after gets up-only jitter and dominates when larger than the step", () => {
-  assert.equal(delayOf(retryDecision(rateLimited(2, 30_000), "short", sequence(0, 0))), 30_000)
-  assert.equal(delayOf(retryDecision(rateLimited(2, 30_000), "short", sequence(1, 1))), 36_000)
+test("a Retry-After longer than the wait is jitter-grown by up to 20%", () => {
+  assert.equal(delayOf(retryDecision(rateLimited(2, { retryAfterMs: 40_000 }), 30, sequence(0.5, 0))), 40_000)
+  assert.equal(delayOf(retryDecision(rateLimited(2, { retryAfterMs: 40_000 }), 30, sequence(0.5, 1))), 48_000)
 })
 
-test("a negative retryAfterMs is ignored", () => {
-  assert.deepEqual(retryDecision(rateLimited(2, -1), "short", () => 0.5), { retry: true, delay: 3_000 })
+test("a shorter Retry-After is ignored and the wait applies", () => {
+  // Base 15 at retry 10 waits 30 s x factor: 24 000 ms at 0.8, which is longer than the 20 000 ms Retry-After.
+  assert.equal(delayOf(retryDecision(rateLimited(11, { retryAfterMs: 20_000 }), 15, () => 0)), 24_000)
+  assert.equal(delayOf(retryDecision(rateLimited(11, { retryAfterMs: 20_000 }), 15, () => 1)), 36_000)
 })
 
-test("the default random source keeps every level within its bounds", () => {
-  const shortDelay = delayOf(retryDecision(rateLimited(2), "short"))
-  assert.ok(shortDelay >= 3_000 && shortDelay <= 12_000, `short produced ${shortDelay}`)
-  const standardDelay = delayOf(retryDecision(rateLimited(2), "standard"))
-  assert.ok(standardDelay >= 3_000 && standardDelay <= 10_000, `standard produced ${standardDelay}`)
-  const longDelay = delayOf(retryDecision(rateLimited(2), "long"))
-  assert.ok(longDelay >= 3_000 && longDelay <= 30_000, `long produced ${longDelay}`)
+test("a negative Retry-After is ignored", () => {
+  assert.deepEqual(retryDecision(rateLimited(2, { retryAfterMs: -1 }), 30, () => 0.5), { retry: true, delay: 30_000 })
 })
 
-test("the short ask threshold matches its last wait", () => {
-  assert.deepEqual(retryDecision(rateLimited(2, 48_001), "short", () => 0), { retry: false })
-  assert.deepEqual(retryDecision(rateLimited(2, 48_000), "short", () => 0), { retry: true, delay: 48_000 })
+// ---- decisions OpenCode made ----------------------------------------------------------------------------------
+
+test("a decision of retry false is left alone", () => {
+  assert.equal(retryDecision(rateLimited(2, { retry: false }), 3, () => 0.5), undefined)
+  assert.equal(retryDecision(rateLimited(2, { retry: false, retryAfterMs: 5_000 }), 3, () => 0.5), undefined)
 })
 
-// ---- only rate-limit and quota are ours ---------------------------------------------------------------------
+test("a decision that is missing or not an object is left alone", () => {
+  assert.equal(loose({ error: { type: "rate_limit", status: 429 }, attempt: 2 }), undefined)
+  assert.equal(loose({ error: { type: "rate_limit", status: 429 }, attempt: 2, decision: null }), undefined)
+  assert.equal(loose({ error: { type: "rate_limit", status: 429 }, attempt: 2, decision: "retry" }), undefined)
+})
 
-test("quota errors are handled like rate-limit errors", () => {
-  const quota: RetryInput = { error: { type: "quota_exceeded" }, attempt: 2 }
-  assert.deepEqual(retryDecision(quota, "standard", () => 1), { retry: true, delay: 5_000 })
+test("quota errors are never retried by the plugin", () => {
+  assert.equal(retryDecision({ error: { type: "quota_exceeded" }, attempt: 2, decision: { retry: true, delay: 2_000 } }, 3), undefined)
+  // A quota-style 429 is classed as quota, not rate-limit, so it is left to OpenCode.
+  assert.equal(retryDecision({ error: { type: "provider.quota", status: 429 }, attempt: 2, decision: { retry: true, delay: 2_000 } }, 3), undefined)
+  assert.equal(retryDecision({ error: { type: "provider.go-limit", status: 429, retryAfterMs: 120_000 }, attempt: 2, decision: { retry: true } }, 3), undefined)
+})
+
+test("timeouts and unreachable network errors are left to OpenCode", () => {
+  assert.equal(retryDecision({ error: { type: "provider.timeout" }, attempt: 2, decision: { retry: true, delay: 2_000 } }, 3), undefined)
+  assert.equal(retryDecision({ error: { type: "provider.transport" }, attempt: 2, decision: { retry: true, delay: 2_000 } }, 3), undefined)
+  assert.equal(retryDecision({ error: { type: "unreachable" }, attempt: 2, decision: { retry: true, delay: 2_000 } }, 3), undefined)
 })
 
 test("non-rate-limit errors yield undefined", () => {
-  assert.equal(retryDecision({ error: { type: "unknown", status: 500 }, attempt: 2 }, "short"), undefined)
-  assert.equal(retryDecision({ error: { type: "mystery" }, attempt: 2 }, "short"), undefined)
-  assert.equal(retryDecision({ error: { type: "interrupted" }, attempt: 2 }, "short"), undefined)
+  const decision = { retry: true as const, delay: 2_000 }
+  assert.equal(retryDecision({ error: { type: "unknown", status: 500 }, attempt: 2, decision }, 3), undefined)
+  assert.equal(retryDecision({ error: { type: "mystery" }, attempt: 2, decision }, 3), undefined)
+  assert.equal(retryDecision({ error: { type: "interrupted" }, attempt: 2, decision }, 3), undefined)
+})
+
+test("attempt below 2 yields no decision", () => {
+  assert.equal(retryDecision(rateLimited(1), 3), undefined)
+  assert.equal(retryDecision(rateLimited(0), 3), undefined)
+  assert.equal(retryDecision(rateLimited(-5), 3), undefined)
 })
 
 // ---- never throws -------------------------------------------------------------------------------------------
@@ -169,16 +235,18 @@ test("garbage input never throws and yields undefined", () => {
     { error: null, attempt: 2 },
     { error: {}, attempt: 2 },
     { error: { type: 42 }, attempt: 2 },
-    { error: { type: "rate_limit", status: 429 }, attempt: Number.NaN },
-    { error: { type: "rate_limit", status: 429 }, attempt: Number.POSITIVE_INFINITY },
-    { error: { type: "rate_limit", status: 429 }, attempt: "2" },
-    { error: { type: "rate_limit", status: 429 }, attempt: 2.5 },
+    { error: { type: "rate_limit", status: 429 }, attempt: Number.NaN, decision: { retry: true } },
+    { error: { type: "rate_limit", status: 429 }, attempt: Number.POSITIVE_INFINITY, decision: { retry: true } },
+    { error: { type: "rate_limit", status: 429 }, attempt: "2", decision: { retry: true } },
+    { error: { type: "rate_limit", status: 429 }, attempt: 2.5, decision: { retry: true } },
   ]
   for (const input of garbage) assert.equal(loose(input), undefined)
 })
 
 test("garbage level or random source never throws", () => {
   assert.equal(loose(rateLimited(2), "medium"), undefined)
-  assert.deepEqual(loose(rateLimited(2), "short", () => Number.NaN), { retry: true, delay: 3_000 })
-  assert.equal(loose(rateLimited(2), "short", () => { throw new Error("boom") }), undefined)
+  assert.equal(loose(rateLimited(2), 0), undefined)
+  assert.equal(loose(rateLimited(2), 1.5), undefined)
+  assert.deepEqual(loose(rateLimited(2), 3, () => Number.NaN), { retry: true, delay: 3_000 })
+  assert.equal(loose(rateLimited(2), 3, () => { throw new Error("boom") }), undefined)
 })

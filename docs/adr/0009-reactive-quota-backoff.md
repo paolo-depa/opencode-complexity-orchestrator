@@ -1,6 +1,6 @@
 # Back off per tier on rate-limit and quota failures, and ask before moving a blocked task up
 
-Status: accepted.
+Status: the default, the string levels (`short`, `standard`, `long`), the ladder waits, the jitter and the Retry-After rules in the Decision below, and the quota retries, are superseded by [ADR 0018](0018-integer-backoff-base-opencode-retries-and-no-quota-retries.md). The quota stop flow and `onBackoffExpire` still apply.
 
 ## Decision
 

@@ -1,20 +1,42 @@
-// Pure retry/backoff policy for rate-limit and quota failures. No I/O, no environment, no side effects.
-// The policy follows ADR 0009 (docs/adr/0009-reactive-quota-backoff.md); the equal-jitter choice follows the
-// AWS Architecture Blog post "Exponential Backoff and Jitter"
-// (https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/), as documented in that ADR.
+// Pure retry/backoff policy for rate-limit failures. No I/O, no environment, no side effects.
+// Only retries that OpenCode already decided to make are re-paced; quota, timeouts and unreachable-network
+// failures are left to OpenCode. The ladder, the jitter and the Retry-After rules follow ADR 0018 (docs/adr/0018-integer-backoff-base-opencode-retries-and-no-quota-retries.md);
+// the AWS Architecture Blog post "Exponential Backoff and Jitter" (https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/) is background for ADR 0009.
 // A decision of undefined means "not ours": leave OpenCode's own retry handling untouched.
 import { failureClass } from "./failure.ts"
 
+/**
+ * Deprecated named levels. They are accepted as aliases of their integer base (in seconds): short is 3,
+ * standard is 5, long is 15. Use an integer base instead.
+ * @deprecated Use a positive integer base in seconds.
+ */
 export const BACKOFF_LEVELS = ["short", "standard", "long"] as const
 
-export type BackoffLevel = (typeof BACKOFF_LEVELS)[number]
+/** @deprecated Use a positive integer base in seconds. */
+export type DeprecatedBackoffLevel = (typeof BACKOFF_LEVELS)[number]
 
-/** Waits in ms per level. The last wait is the level's ask threshold. */
-const WAITS: Record<BackoffLevel, readonly number[]> = {
-  short: [3_000, 6_000, 12_000, 24_000, 48_000],
-  standard: [5_000, 10_000, 20_000, 40_000, 80_000],
-  long: [15_000, 30_000, 60_000, 120_000, 240_000],
-}
+/** A backoff level: a positive integer base in seconds, or one of the deprecated names. */
+export type BackoffLevel = number | DeprecatedBackoffLevel
+
+const DEPRECATED_BASE_SECONDS: Record<DeprecatedBackoffLevel, number> = { short: 3, standard: 5, long: 15 }
+
+/** A level's base is in seconds. */
+const BASE_UNIT_MS = 1_000
+
+/** Upper bound on the plugin's nominal wait for one retry. */
+const MAX_WAIT_MS = 30_000
+
+/** OpenCode's own nominal gap is min(2 s × 2^(k−1), 10 s), with k = 1 for the first retry. */
+const OPENCODE_BASE_MS = 2_000
+const OPENCODE_CAP_MS = 10_000
+
+/** Multiplicative jitter range, [0.8, 1.2], with a small tolerance for OpenCode's rounding. */
+const FACTOR_MIN = 0.8
+const FACTOR_MAX = 1.2
+const FACTOR_TOLERANCE = 0.001
+
+/** Retry-After is a minimum: it grows by up to 20% and never shrinks. */
+const RETRY_AFTER_JITTER = 0.2
 
 export interface RetryError {
   readonly type: string
@@ -27,12 +49,23 @@ export interface RetryInput {
   readonly error: RetryError
   /** The attempt under consideration: the initial request is 1, so the first retry is attempt 2. */
   readonly attempt: number
+  /** OpenCode's decision for this retry. Only `retry: true` is re-paced; `delay` is OpenCode's own gap, if any. */
+  readonly decision: { readonly retry: boolean; readonly delay?: number }
 }
 
 export type RetryDecision = { readonly retry: true; readonly delay: number } | { readonly retry: false }
 
+/** The integer base in seconds for a level, or undefined when the value is not a valid level. */
+export function backoffBase(level: unknown): number | undefined {
+  if (typeof level === "number") return Number.isInteger(level) && level > 0 ? level : undefined
+  if (typeof level === "string" && (BACKOFF_LEVELS as readonly string[]).includes(level)) {
+    return DEPRECATED_BASE_SECONDS[level as DeprecatedBackoffLevel]
+  }
+  return undefined
+}
+
 export function isBackoffLevel(value: unknown): value is BackoffLevel {
-  return typeof value === "string" && (BACKOFF_LEVELS as readonly string[]).includes(value)
+  return backoffBase(value) !== undefined
 }
 
 /** Draws one uniform value in [0, 1) from the platform CSPRNG. */
@@ -42,19 +75,28 @@ function defaultRandom(): number {
   return crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32
 }
 
-/** Draws a clamped jitter value in [0, 1]. A misbehaving source falls back to the 0.5 midpoint. */
+/** Draws a clamped value in [0, 1]. A misbehaving source falls back to the 0.5 midpoint. */
 function draw(random: () => number): number {
   const value = random()
   return Number.isFinite(value) ? Math.min(Math.max(value, 0), 1) : 0.5
 }
 
 /**
- * Decides whether a failed attempt should be retried and after how long.
+ * The jitter factor OpenCode applied to its own gap for this retry, recovered from the delay it decided on.
+ * Returns undefined when the delay is missing or its ratio to the nominal gap is outside [0.8, 1.2].
+ */
+function derivedFactor(delay: unknown, k: number): number | undefined {
+  if (typeof delay !== "number" || !Number.isFinite(delay) || delay <= 0) return undefined
+  const ratio = delay / Math.min(OPENCODE_BASE_MS * 2 ** (k - 1), OPENCODE_CAP_MS)
+  return ratio >= FACTOR_MIN - FACTOR_TOLERANCE && ratio <= FACTOR_MAX + FACTOR_TOLERANCE ? ratio : undefined
+}
+
+/**
+ * Decides how long a rate-limited retry should wait, given OpenCode already decided to retry it.
  *
- * Only rate-limit and quota failures are ours (classified with the metrics failureClass); anything else
- * returns undefined so OpenCode keeps its own decision. Once the level's waits are exhausted the answer is
- * `{ retry: false }`, as it is when the server asks for a wait beyond the level's ask threshold: the failure
- * must surface so the user can be asked.
+ * Returns undefined for anything the plugin does not pace: not a rate-limit failure, OpenCode's decision is
+ * not a retry (`retry: false` stays as OpenCode decided), or the input or level is invalid. The retry count
+ * is not limited here; OpenCode decides when to stop.
  */
 export function retryDecision(
   input: RetryInput,
@@ -64,43 +106,41 @@ export function retryDecision(
   try {
     const candidate: unknown = input
     if (typeof candidate !== "object" || candidate === null) return undefined
-    const { error, attempt } = candidate as { readonly error?: unknown; readonly attempt?: unknown }
+    const { error, attempt, decision } = candidate as {
+      readonly error?: unknown
+      readonly attempt?: unknown
+      readonly decision?: unknown
+    }
 
     if (typeof attempt !== "number" || !Number.isInteger(attempt) || attempt < 2) return undefined
     if (typeof error !== "object" || error === null) return undefined
     const raw = error as { readonly type?: unknown; readonly status?: unknown; readonly retryAfterMs?: unknown }
     if (typeof raw.type !== "string") return undefined
-    if (!isBackoffLevel(level)) return undefined
+    const base = backoffBase(level)
+    if (base === undefined) return undefined
+    if (typeof decision !== "object" || decision === null) return undefined
+    const opencode = decision as { readonly retry?: unknown; readonly delay?: unknown }
+    if (opencode.retry !== true) return undefined
 
     const failure = failureClass({
       type: raw.type,
       ...(typeof raw.status === "number" ? { status: raw.status } : {}),
     })
-    // Why: ADR 0009 (reactive quota backoff).
-    if (failure !== "rate-limit" && failure !== "quota") return undefined
+    if (failure !== "rate-limit") return undefined
 
-    const waits = WAITS[level]
-    const index = attempt - 2
-    if (index >= waits.length) return { retry: false }
-
+    const k = attempt - 1
+    const nominal = Math.min(base * BASE_UNIT_MS * 2 ** (k - 1), MAX_WAIT_MS)
     const retryAfter =
       typeof raw.retryAfterMs === "number" && Number.isFinite(raw.retryAfterMs) ? raw.retryAfterMs : undefined
-    const threshold = waits[waits.length - 1]
-    // Why: ADR 0009 (reactive quota backoff).
-    if (retryAfter !== undefined && retryAfter > threshold) return { retry: false }
 
-    // Equal jitter: half the step is fixed, the other half is spread uniformly over [0, step/2].
-    const step = waits[index]
-    const jitteredStep = step / 2 + draw(random) * (step / 2)
+    // OpenCode's delay carries its own jitter factor only when it did not come from Retry-After.
+    let factor = retryAfter === undefined ? derivedFactor(opencode.delay, k) : undefined
+    if (factor === undefined) factor = FACTOR_MIN + (FACTOR_MAX - FACTOR_MIN) * draw(random)
+    const wait = Math.round(nominal * factor)
 
-    let delay = jitteredStep
-    if (retryAfter !== undefined && retryAfter >= 0) {
-      // Up-only jitter on the server's wait: it can grow by up to 20%, never shrink.
-      const jitteredRetryAfter = retryAfter + draw(random) * 0.2 * retryAfter
-      delay = Math.max(delay, jitteredRetryAfter)
-    }
-    // 3 s is a hard floor on every delay, whatever the step or the server asked for.
-    return { retry: true, delay: Math.round(Math.max(3_000, delay)) }
+    if (retryAfter === undefined || retryAfter <= wait) return { retry: true, delay: wait }
+    // Why: ADR 0018 (integer backoff base, OpenCode's retries and jitter, and no quota retries).
+    return { retry: true, delay: Math.round(retryAfter * (1 + RETRY_AFTER_JITTER * draw(random))) }
   } catch {
     return undefined
   }

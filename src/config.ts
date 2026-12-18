@@ -1,4 +1,4 @@
-import { BACKOFF_LEVELS, isBackoffLevel, type BackoffLevel } from "./backoff.ts"
+import { isBackoffLevel, type BackoffLevel } from "./backoff.ts"
 import { COMPLEXITIES, type Complexity } from "./tiers.ts"
 
 export { COMPLEXITIES, type Complexity }
@@ -15,7 +15,8 @@ export interface ModelRef {
 export interface Config {
   models: Record<Complexity, ModelRef>
   overrides: Partial<Record<Complexity, string>>
-  backoff: Record<Complexity, BackoffLevel>
+  /** `undefined` means the tier is unset: the plugin returns no decision and OpenCode's default applies. */
+  backoff: Record<Complexity, BackoffLevel | undefined>
   onBackoffExpire: Record<Complexity, ExpiryAction>
   maxEscalations: number
   maxParallel: number | undefined
@@ -27,10 +28,6 @@ export type ParseResult = { ok: true; config: Config } | { ok: false; errors: st
 const OPTION_KEYS = ["models", "overrides", "backoff", "onBackoffExpire", "maxEscalations", "maxParallel", "telemetry"]
 
 const TELEMETRY_KEYS = ["replies"]
-
-const BACKOFF_LEVEL_LIST = BACKOFF_LEVELS.map((level) => `"${level}"`).join(", ").replace(/, ([^,]*)$/, " or $1")
-
-const DEFAULT_BACKOFF: Record<Complexity, BackoffLevel> = { low: "standard", medium: "standard", high: "standard" }
 
 const DEFAULT_ON_BACKOFF_EXPIRE: Record<Complexity, ExpiryAction> = { low: "ask", medium: "ask", high: "ask" }
 
@@ -127,13 +124,12 @@ export function parseOptions(options: unknown): ParseResult {
           return trimmed === "" ? undefined : { value: trimmed }
         }, errors)
 
-  const backoff = {
-    ...DEFAULT_BACKOFF,
-    ...(input.backoff === undefined
+  const backoffTiers =
+    input.backoff === undefined
       ? {}
-      : parseTierMap(input.backoff, "backoff", 'backoff must be an object like { low: "short", high: "long" }', (value, tierKey) =>
-          isBackoffLevel(value) ? { value } : { error: `backoff.${tierKey} must be ${BACKOFF_LEVEL_LIST}` }, errors)),
-  }
+      : parseTierMap(input.backoff, "backoff", 'backoff must be an object like { low: 1, high: 3 }', (value, tierKey) =>
+          isBackoffLevel(value) ? { value } : { error: `backoff.${tierKey} must be a positive integer (seconds) or "short", "standard" or "long"` }, errors)
+  const backoff: Record<Complexity, BackoffLevel | undefined> = { low: undefined, medium: undefined, high: undefined, ...backoffTiers }
 
   const onBackoffExpire = {
     ...DEFAULT_ON_BACKOFF_EXPIRE,

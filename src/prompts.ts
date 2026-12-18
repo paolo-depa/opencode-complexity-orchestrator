@@ -83,7 +83,7 @@ function quotaStopPrompt(config: Config): string {
     .map((tier) => `| ${tier} | ${config.onBackoffExpire[tier]} |`)
     .join("\n")
   return `## Quota stop
-A worker dispatch whose background-result arrives with \`state="error"\` and whose error text mentions a rate limit, a quota, \`429\`, too many requests, exhausted, insufficient or limit reached is a **Quota stop**. A \`state="completed"\` reply (a \`DONE\`, \`ESCALATE\` or \`BLOCKED\`) that merely contains such wording is not a Quota stop. The plugin's retry ladder has already waited, so the error is final for this dispatch. A Quota stop is NOT an escalation and NOT a \`BLOCKED\` reply: never call it either, and never apply the escalation or blocked rules to it.
+A worker dispatch whose background-result arrives with \`state="error"\` and whose error text mentions a rate limit, a quota, \`429\`, too many requests, exhausted, insufficient or limit reached is a **Quota stop**. A \`state="completed"\` reply (a \`DONE\`, \`ESCALATE\` or \`BLOCKED\`) that merely contains such wording is not a Quota stop. A rate-limit error may already have been retried by OpenCode before the dispatch failed, and a quota error is not retried by the plugin, so the error is final for this dispatch. A Quota stop is NOT an escalation and NOT a \`BLOCKED\` reply: never call it either, and never apply the escalation or blocked rules to it.
 - Serialize: after a Quota stop on a model, dispatch the remaining tasks bound to that same model (same provider and model id, ignoring any \`#variant\`) one at a time, each waiting for the previous result. Tasks on other models are unaffected.
 - The expiry action for each tier:
 
